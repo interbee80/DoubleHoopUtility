@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Media;
@@ -75,6 +76,16 @@ internal static class Program
         Check("акцент SOCKS5 (сиреневый) присутствует", stats.HasPurple, "");
         Check("есть светлый текст", stats.HasLightText, "");
         Check("нет ошибок рендера", !stats.Failed, stats.Error);
+
+        // Геометрия полосы протокола: три строки (название, порты, состояние слева-внизу)
+        // не должны пересекаться ни при каком масштабе шрифта.
+        var rows = LaneTextBands();
+        Console.WriteLine($"  полоса {rows.LaneHeight:0}px: заголовок 4→{rows.TitleBottom:0.0}, " +
+                          $"порты {rows.PortsTop:0.0}→{rows.PortsBottom:0.0}, состояние {rows.StatusTop:0.0}→{rows.StatusBottom:0.0}");
+        Check("полоса: строки не накладываются друг на друга",
+            rows.TitleBottom <= rows.PortsTop && rows.PortsBottom <= rows.StatusTop && rows.StatusBottom <= rows.LaneHeight,
+            $"title {rows.TitleBottom:0.0}/{rows.PortsTop:0.0}, ports {rows.PortsBottom:0.0}/{rows.StatusTop:0.0}, " +
+            $"status {rows.StatusBottom:0.0}/{rows.LaneHeight:0.0}");
 
         Console.WriteLine(failures == 0 ? "\nРЕНДЕР КАРТЫ OK" : $"\nПРОБЛЕМ: {failures}");
         return failures == 0 ? 0 : 1;
@@ -161,9 +172,32 @@ internal static class Program
         }
     };
 
-    private sealed class Stats
+    /// <summary>
+    /// Повторяет вертикальную раскладку DrawLane и возвращает границы текстовых полос,
+    /// чтобы проверить отсутствие наложений.
+    /// </summary>
+    private static (double TitleBottom, double PortsTop, double PortsBottom, double StatusTop, double StatusBottom, double LaneHeight)
+        LaneTextBands()
     {
-        public int DistinctColors;
+        const double laneHeight = 58;
+        const double titleTop = 4;
+        const double portsTop = 23;
+        var statusTop = laneHeight - 15; // rect.Bottom - 15
+
+        double Measure(string text, double size) =>
+            new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                size, Brushes.Black, 1.0).Height;
+
+        var titleBottom = titleTop + Measure("AmneziaWG · основной", 12.5);
+        var portsBottom = portsTop + Measure("A:51820 → B:51820", 10.5);
+        var statusBottom = statusTop + Measure("недоступен", 10.5);
+
+        return (titleBottom, portsTop, portsBottom, statusTop, statusBottom, laneHeight);
+    }
+
+    private sealed class Stats
+    {        public int DistinctColors;
         public int NonEmptyPixels;
         public Color? BackgroundPixel;
         public bool HasGreen;

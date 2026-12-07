@@ -103,7 +103,7 @@ public sealed class TopologyMap : FrameworkElement
         }
 
         var lanes = Math.Max(model.Lanes.Count, 1);
-        const double rowH = 56;
+        const double rowH = 64;
         var lanesHeight = lanes * rowH;
         var cardHeight = Math.Max(168, 104 + Math.Min(lanes, 6) * 20);
 
@@ -133,7 +133,7 @@ public sealed class TopologyMap : FrameworkElement
         for (var i = 0; i < model.Lanes.Count; i++)
         {
             var lane = model.Lanes[i];
-            var rect = new Rect(entryRect.Right + 12, laneTop + i * rowH, exitRect.Left - entryRect.Right - 24, 40);
+            var rect = new Rect(entryRect.Right + 12, laneTop + i * rowH, exitRect.Left - entryRect.Right - 24, 58);
             if (rect.Width < 60) continue;
             DrawLane(dc, lane, rect);
             _hits.Add((rect, lane.ServiceId, false));
@@ -141,7 +141,7 @@ public sealed class TopologyMap : FrameworkElement
 
         if (model.Lanes.Count == 0)
         {
-            var rect = new Rect(entryRect.Right + 12, laneTop, Math.Max(exitRect.Left - entryRect.Right - 24, 80), 40);
+            var rect = new Rect(entryRect.Right + 12, laneTop, Math.Max(exitRect.Left - entryRect.Right - 24, 80), 58);
             DrawEmptyLane(dc, rect);
         }
 
@@ -235,22 +235,33 @@ public sealed class TopologyMap : FrameworkElement
         // акцентная полоса протокола
         dc.DrawRoundedRectangle(dim ? DimBrush : accent, null, new Rect(rect.X, rect.Y + 8, 4, rect.Height - 16), 2, 2);
 
-        Text(dc, lane.Protocol, rect.X + 14, rect.Y + 6, 13, dim ? DimBrush : TextBrush, FontWeights.SemiBold, rect.Width * 0.42);
-        Text(dc, lane.Ports, rect.X + 14, rect.Y + 23, 10.5, MutedBrush, FontWeights.Normal, rect.Width * 0.62);
+        const double left = 14;
+        const double right = 14;
+        var contentWidth = rect.Width - left - right;
 
-        // индикатор состояния справа
-        var dotX = rect.Right - 18;
-        dc.DrawEllipse(status, null, new Point(dotX, rect.Y + rect.Height / 2), 5, 5);
+        // строка 1: протокол слева, тип хопа справа (рисуем, только если помещается)
+        var hopText = MakeText(lane.HopKind, 9.5, DimBrush);
+        var hopFits = hopText.Width + 24 < contentWidth * 0.6;
+        var titleWidth = hopFits ? contentWidth - hopText.Width - 12 : contentWidth;
 
+        Text(dc, lane.Protocol, rect.X + left, rect.Y + 4, 12.5,
+            dim ? DimBrush : TextBrush, FontWeights.SemiBold, titleWidth);
+
+        if (hopFits)
+        {
+            dc.DrawText(hopText, new Point(rect.Right - right - hopText.Width, rect.Y + 7));
+        }
+
+        // строка 2: порты
+        Text(dc, lane.Ports, rect.X + left, rect.Y + 23, 10.5, MutedBrush, FontWeights.Normal, contentWidth);
+
+        // строка 3 (левый низ): индикатор и состояние
         var statusText = lane.Enabled ? lane.Status : "выключен";
-        var formatted = MakeText(statusText, 11, dim ? DimBrush : status, FontWeights.SemiBold);
-        var maxRight = dotX - 10;
-        var textX = Math.Max(rect.X + 16, maxRight - formatted.Width);
-        dc.DrawText(formatted, new Point(textX, rect.Y + rect.Height / 2 - 8));
+        var statusBrush = dim ? DimBrush : status;
+        var baseline = rect.Bottom - 15;
 
-        var hopText = MakeText(lane.HopKind, 10, DimBrush);
-        if (hopText.Width < rect.Width * 0.42)
-            dc.DrawText(hopText, new Point(rect.X + 14, rect.Y + rect.Height - 15));
+        dc.DrawEllipse(statusBrush, null, new Point(rect.X + left + 4, baseline + 6), 4, 4);
+        Text(dc, statusText, rect.X + left + 14, baseline, 10.5, statusBrush, FontWeights.SemiBold, contentWidth - 14);
     }
 
     private void DrawEmptyLane(DrawingContext dc, Rect rect)
