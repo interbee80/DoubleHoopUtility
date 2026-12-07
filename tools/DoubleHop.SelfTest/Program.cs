@@ -226,6 +226,39 @@ internal static class Program
         Check("SOCKS5: в нативном режиме есть конфиг с auth strong", socksNative.Contains("auth strong"));
 
         var awg = project.Services.First(s => s.ProtocolKey == "amneziawg");
+
+        // S3/S4 по умолчанию не задаются (0) — строк в конфиге быть не должно
+        var awgContextDefault = ProtocolRegistry.CreateContext(project, awg);
+        var serverDefault = DoubleHop.Core.Protocols.Providers.AmneziaWgProvider.BuildServerInterface(awgContextDefault);
+        Check("AmneziaWG: без S3/S4 строк нет",
+            !serverDefault.Contains("S3 =") && !serverDefault.Contains("S4 ="), serverDefault);
+        Check("AmneziaWG: базовая обфускация на месте",
+            serverDefault.Contains("Jc = 5") && serverDefault.Contains("S1 = 30") &&
+            serverDefault.Contains("H1 ="));
+
+        // с заданными S3/S4 они должны попасть и в серверный, и в клиентский конфиг
+        awg.Set("s3", "15");
+        awg.Set("s4", "12");
+        var awgContext = ProtocolRegistry.CreateContext(project, awg);
+        var serverWithPadding = DoubleHop.Core.Protocols.Providers.AmneziaWgProvider.BuildServerInterface(awgContext);
+        var clientWithPadding = ProtocolRegistry.Get("amneziawg").BuildClientProfile(awgContext);
+
+        Check("AmneziaWG: S3/S4 попали в серверный конфиг",
+            serverWithPadding.Contains("S3 = 15") && serverWithPadding.Contains("S4 = 12"), serverWithPadding);
+        Check("AmneziaWG: S3/S4 попали в клиентский профиль (значения должны совпадать)",
+            clientWithPadding.Contains("S3 = 15") && clientWithPadding.Contains("S4 = 12"), "");
+        Check("AmneziaWG: S3/S4 идут после S2, перед H1",
+            serverWithPadding.IndexOf("S2 = 50", StringComparison.Ordinal) <
+            serverWithPadding.IndexOf("S3 = 15", StringComparison.Ordinal) &&
+            serverWithPadding.IndexOf("S3 = 15", StringComparison.Ordinal) <
+            serverWithPadding.IndexOf("H1 =", StringComparison.Ordinal), "");
+        Check("AmneziaWG: характеристики показывают S3/S4",
+            ProtocolRegistry.Get("amneziawg").Characteristics(awgContext)
+                .Any(c => c.Contains("S3=15") && c.Contains("S4=12")), "");
+
+        awg.Set("s3", "0");
+        awg.Set("s4", "0");
+
         var awgNative = ProtocolRegistry.Get("amneziawg")
             .BuildServerSetupScript(ProtocolRegistry.CreateContext(project, awg));
         Check("AmneziaWG: по умолчанию awg-quick + systemd",
@@ -233,9 +266,8 @@ internal static class Program
         Check("AmneziaWG: обфускация попала в серверный конфиг", awgNative.Contains("Jc = 5"));
 
         awg.Set("docker", "true");
-        var awgContext = ProtocolRegistry.CreateContext(project, awg);
+        awgContext = ProtocolRegistry.CreateContext(project, awg);
         var awgProvider = (DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get("amneziawg");
-
         var awgCompose = awgProvider.BuildComposeService(awgContext) ?? "";
         Check("AmneziaWG: compose-фрагмент с cap_add, tun и модулями",
             awgCompose.Contains("- NET_ADMIN") && awgCompose.Contains("/dev/net/tun") &&

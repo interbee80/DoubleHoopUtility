@@ -35,8 +35,13 @@ public sealed class AmneziaWgProvider : IProtocolProvider
             new SettingField("jc", "Jc (junk packets)", SettingFieldKind.Number, "5"),
             new SettingField("jmin", "Jmin", SettingFieldKind.Number, "50"),
             new SettingField("jmax", "Jmax", SettingFieldKind.Number, "1000"),
-            new SettingField("s1", "S1", SettingFieldKind.Number, "30"),
-            new SettingField("s2", "S2", SettingFieldKind.Number, "50"),
+            new SettingField("s1", "S1 (padding handshake init)", SettingFieldKind.Number, "30"),
+            new SettingField("s2", "S2 (padding handshake response)", SettingFieldKind.Number, "50"),
+            new SettingField("s3", "S3 (padding cookie)", SettingFieldKind.Number, "0",
+                Hint: "0 — не задавать. По документации AmneziaWG значения S1–S4 лучше держать одинаковыми, " +
+                      "а для header protection каждое должно быть не меньше 12"),
+            new SettingField("s4", "S4 (padding transport)", SettingFieldKind.Number, "0",
+                Hint: "0 — не задавать"),
             new SettingField("h1", "H1", SettingFieldKind.Number, IsGenerated: true),
             new SettingField("h2", "H2", SettingFieldKind.Number, IsGenerated: true),
             new SettingField("h3", "H3", SettingFieldKind.Number, IsGenerated: true),
@@ -85,7 +90,7 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         Jmin = {context.I("jmin", 50)}
         Jmax = {context.I("jmax", 1000)}
         S1 = {context.I("s1", 30)}
-        S2 = {context.I("s2", 50)}
+        S2 = {context.I("s2", 50)}{PaddingLines(context)}
         H1 = {context.S("h1")}
         H2 = {context.S("h2")}
         H3 = {context.S("h3")}
@@ -97,6 +102,22 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         PublicKey = {context.S("client_public_key")}
         AllowedIPs = {context.S("client_address")}
         """;
+
+    /// <summary>
+    /// S3/S4 (padding cookie- и transport-сообщений) — поддержаны начиная с AmneziaWG 1.5.
+    /// Значение 0 означает «не задавать»: строки в конфиг не попадают.
+    /// </summary>
+    private static string PaddingLines(ProtocolContext context)
+    {
+        var lines = new List<string>();
+        var s3 = context.I("s3", 0);
+        var s4 = context.I("s4", 0);
+
+        if (s3 > 0) lines.Add($"S3 = {s3}");
+        if (s4 > 0) lines.Add($"S4 = {s4}");
+
+        return lines.Count == 0 ? "" : "\n" + string.Join("\n", lines);
+    }
 
     public string BuildServerSetupScript(ProtocolContext context) => BuildNativeScript(context);
 
@@ -367,7 +388,7 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         Jmin = {context.I("jmin", 50)}
         Jmax = {context.I("jmax", 1000)}
         S1 = {context.I("s1", 30)}
-        S2 = {context.I("s2", 50)}
+        S2 = {context.I("s2", 50)}{PaddingLines(context)}
         H1 = {context.S("h1")}
         H2 = {context.S("h2")}
         H3 = {context.S("h3")}
@@ -391,11 +412,29 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         $"порт сервиса B: {context.TargetPort}",
         $"адрес клиента: {context.S("client_address")}",
         $"обфускация: Jc={context.I("jc", 5)} S1={context.I("s1", 30)} S2={context.I("s2", 50)}",
+        PaddingCharacteristic(context),
         $"MTU: {context.I("mtu", 1420)}",
         context.B("docker", false)
             ? $"режим: Docker ({Socks5Provider.SanitizeName(context.S("container"), DefaultContainer)})"
             : "режим: нативно (awg-quick@awg0 + systemd)"
     };
+
+    /// <summary>Строка о S3/S4 для панели характеристик.</summary>
+    private static string PaddingCharacteristic(ProtocolContext context)
+    {
+        var s3 = context.I("s3", 0);
+        var s4 = context.I("s4", 0);
+
+        if (s3 == 0 && s4 == 0)
+            return "S3/S4: не заданы (padding cookie и transport)";
+
+        var values = new List<string>();
+        if (s3 > 0) values.Add($"S3={s3}");
+        if (s4 > 0) values.Add($"S4={s4}");
+
+        var warning = values.Any(v => int.Parse(v.Split('=')[1]) < 12) ? " · меньше 12: header protection недоступен" : "";
+        return $"padding cookie/transport: {string.Join(" ", values)}{warning}";
+    }
 
     private static string Subnet(string address)
     {
