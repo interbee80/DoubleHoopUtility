@@ -70,6 +70,16 @@ public sealed class TopologyMap : FrameworkElement
         set => SetValue(SelectedServiceIdProperty, value);
     }
 
+    public static readonly DependencyProperty SelectedNodeIdProperty = DependencyProperty.Register(
+        nameof(SelectedNodeId), typeof(Guid?), typeof(TopologyMap),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public Guid? SelectedNodeId
+    {
+        get => (Guid?)GetValue(SelectedNodeIdProperty);
+        set => SetValue(SelectedNodeIdProperty, value);
+    }
+
     public event EventHandler<Guid>? ServiceActivated;
     public event EventHandler<Guid>? NodeActivated;
 
@@ -183,10 +193,15 @@ public sealed class TopologyMap : FrameworkElement
 
     private void DrawNodeCard(DrawingContext dc, NodeCardModel node, Rect rect, string role)
     {
-        var selected = _hovered == node.Id;
+        var hovered = _hovered == node.Id;
+        var selected = SelectedNodeId == node.Id;
         var healthBrush = HealthBrush(node.Health);
 
-        dc.DrawRoundedRectangle(selected ? HoverBrush : CardBrush, new Pen(healthBrush, selected ? 2 : 1.4), rect, 14, 14);
+        // выбранный узел подсвечиваем акцентом, наведение — просто светлее фон
+        var border = selected ? MapBrush("AccentBrush") : healthBrush;
+        var thickness = selected ? 2.4 : hovered ? 2 : 1.4;
+
+        dc.DrawRoundedRectangle(selected ? HoverBrush : CardBrush, new Pen(border, thickness), rect, 14, 14);
 
         // цветовая метка здоровья слева
         dc.DrawRoundedRectangle(healthBrush, null, new Rect(rect.X + 12, rect.Y + 16, 4, rect.Height - 32), 2, 2);
@@ -220,7 +235,7 @@ public sealed class TopologyMap : FrameworkElement
     {
         var accent = LaneBrush(lane.ColorHex);
         var status = HealthBrush(lane.Health);
-        var selected = _hovered == lane.ServiceId;
+        var selected = _hovered == lane.ServiceId || SelectedServiceId == lane.ServiceId;
         var dim = !lane.Enabled;
 
         var fill = selected ? HoverBrush : CardBrushAlt;

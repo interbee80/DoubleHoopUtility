@@ -64,39 +64,35 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<ServiceViewModel> Services { get; } = new();
     public ObservableCollection<LogLine> Log { get; } = new();
 
+    /// <summary>Единый список схемы: сначала узлы, затем протоколы. Один селект на всё.</summary>
+    public ObservableCollection<object> SchemeItems { get; } = new();
+
     public IReadOnlyList<ProtocolDefinition> ProtocolCatalog => ProtocolRegistry.Definitions;
 
-    private NodeViewModel? _selectedNode;
-    public NodeViewModel? SelectedNode
+    private object? _selectedItem;
+    public object? SelectedItem
     {
-        get => _selectedNode;
+        get => _selectedItem;
         set
         {
-            if (!SetProperty(ref _selectedNode, value)) return;
+            if (!SetProperty(ref _selectedItem, value)) return;
+
+            OnPropertyChanged(nameof(SelectedNode));
+            OnPropertyChanged(nameof(SelectedService));
             OnPropertyChanged(nameof(HasSelectedNode));
+            OnPropertyChanged(nameof(HasSelectedService));
+            OnPropertyChanged(nameof(SelectedServiceId));
+            OnPropertyChanged(nameof(SelectedNodeId));
         }
     }
 
-    private ServiceViewModel? _selectedService;
-    public ServiceViewModel? SelectedService
-    {
-        get => _selectedService;
-        set
-        {
-            if (!SetProperty(ref _selectedService, value)) return;
-            OnPropertyChanged(nameof(HasSelectedService));
-            OnPropertyChanged(nameof(SelectedClientProfile));
-            OnPropertyChanged(nameof(SelectedCharacteristics));
-            OnPropertyChanged(nameof(SelectedServiceId));
-        }
-    }
+    public NodeViewModel? SelectedNode => SelectedItem as NodeViewModel;
+    public ServiceViewModel? SelectedService => SelectedItem as ServiceViewModel;
 
     public bool HasSelectedNode => SelectedNode is not null;
     public bool HasSelectedService => SelectedService is not null;
     public Guid? SelectedServiceId => SelectedService?.Id;
-
-    public string SelectedClientProfile => SelectedService?.ClientProfile ?? "";
-    public IReadOnlyList<string> SelectedCharacteristics => SelectedService?.Characteristics ?? Array.Empty<string>();
+    public Guid? SelectedNodeId => SelectedNode?.Id;
 
     private TopologyModel? _topology;
     public TopologyModel? Topology
@@ -141,7 +137,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
     public string ToolchainInfo => SshTransportFactory.DescribeEnvironment();
 
-    public ObservableCollection<DeploymentStep> PlanSteps { get; } = new();
 
     public string SubTitleLine =>
         $"{Project.Entry?.Name ?? "A"} (вход) → {Project.Exit?.Name ?? "B"} (выход) · протоколов: {Services.Count}";
@@ -167,19 +162,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         Nodes.Clear();
         Services.Clear();
+        SchemeItems.Clear();
 
         foreach (var node in Project.Nodes)
-            Nodes.Add(new NodeViewModel(node));
+        {
+            var vm = new NodeViewModel(node);
+            Nodes.Add(vm);
+            SchemeItems.Add(vm);
+        }
 
         foreach (var service in Project.Services)
         {
             var vm = new ServiceViewModel(service, () => Project);
             vm.Changed += OnServiceChanged;
             Services.Add(vm);
+            SchemeItems.Add(vm);
         }
 
-        SelectedNode = Nodes.FirstOrDefault();
-        SelectedService = Services.FirstOrDefault();
+        SelectedItem = SchemeItems.FirstOrDefault();
     }
 
     // ---------- сохранение ----------
@@ -251,8 +251,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var vm = new ServiceViewModel(service, () => Project);
         vm.Changed += OnServiceChanged;
         Services.Add(vm);
+        SchemeItems.Add(vm);
 
-        SelectedService = vm;
+        SelectedItem = vm;
         RefreshTopology();
 
         AddLog(LogLevel.Info, "Протокол добавлен",
@@ -266,8 +267,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         service.Changed -= OnServiceChanged;
         Project.Services.Remove(service.Model);
         Services.Remove(service);
+        SchemeItems.Remove(service);
 
-        if (SelectedService == service) SelectedService = Services.FirstOrDefault();
+        if (ReferenceEquals(SelectedItem, service)) SelectedItem = SchemeItems.FirstOrDefault();
         RefreshTopology();
         AddLog(LogLevel.Warning, "Протокол удалён", service.DisplayName);
     }
@@ -280,23 +282,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return port;
     }
 
-    private void OnServiceChanged()
-    {
-        RefreshTopology();
-        OnPropertyChanged(nameof(SelectedClientProfile));
-        OnPropertyChanged(nameof(SelectedCharacteristics));
-    }
+    private void OnServiceChanged() => RefreshTopology();
 
     public void SelectServiceById(Guid id)
     {
         var service = Services.FirstOrDefault(s => s.Id == id);
-        if (service is not null) SelectedService = service;
+        if (service is not null) SelectedItem = service;
     }
 
     public void SelectNodeById(Guid id)
     {
         var node = Nodes.FirstOrDefault(n => n.Id == id);
-        if (node is not null) SelectedNode = node;
+        if (node is not null) SelectedItem = node;
     }
 
     // ---------- доступность ----------
@@ -418,9 +415,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         Topology = model;
 
-        PlanSteps.Clear();
-        foreach (var step in DeploymentPlanner.Build(Project).Steps)
-            PlanSteps.Add(step);
 
         OnPropertyChanged(nameof(SubTitleLine));
     }

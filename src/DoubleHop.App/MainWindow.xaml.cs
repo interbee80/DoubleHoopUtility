@@ -157,21 +157,4 @@ public partial class MainWindow : Window
 
         ViewModel.SeedDemoProject();
     }
-
-    private void OnCopyProfileClick(object sender, RoutedEventArgs e)
-    {
-        var text = ViewModel.SelectedClientProfile;
-        if (string.IsNullOrWhiteSpace(text)) return;
-
-        try
-        {
-            Clipboard.SetText(text);
-            ViewModel.AddLog(DoubleHop.Core.Orchestration.LogLevel.Success, "Буфер обмена",
-                "профиль клиента скопирован");
-        }
-        catch (Exception ex)
-        {
-            ViewModel.AddLog(DoubleHop.Core.Orchestration.LogLevel.Error, "Буфер обмена", ex.Message);
-        }
-    }
 }
