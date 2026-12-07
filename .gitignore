@@ -6,3 +6,7 @@ obj/
 data/
 artifacts/
 .idea/
+
+# локальный SSH-ключ для пуша и служебные файлы git
+.ssh-local/
+*.DotSettings.user
