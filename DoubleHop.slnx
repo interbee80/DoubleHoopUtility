@@ -1,0 +1,16 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/src/">
+    <Project Path="src/DoubleHop.App/DoubleHop.App.csproj" />
+    <Project Path="src/DoubleHop.Core/DoubleHop.Core.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/DoubleHop.Cli/DoubleHop.Cli.csproj" />
+    <Project Path="tools/DoubleHop.SelfTest/DoubleHop.SelfTest.csproj" />
+    <Project Path="tools/DoubleHop.UiSmoke/DoubleHop.UiSmoke.csproj" />
+  </Folder>
+</Solution>

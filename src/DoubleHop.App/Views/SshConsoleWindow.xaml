@@ -1,0 +1,39 @@
+<Window x:Class="DoubleHop.App.Views.SshConsoleWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SSH-консоль" Height="600" Width="920"
+        Background="{StaticResource WindowBrush}"
+        WindowStartupLocation="CenterOwner">
+    <DockPanel Margin="12">
+        <Border DockPanel.Dock="Top" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource EdgeBrush}"
+                BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,8">
+            <StackPanel>
+                <TextBlock x:Name="HeaderText" FontWeight="SemiBold" FontSize="13"/>
+                <WrapPanel Margin="0,8,0,0">
+                    <Button Content="uptime" Tag="uptime -p; uname -sr" Click="OnQuickCommand" Padding="8,3" FontSize="11"/>
+                    <Button Content="haproxy" Tag="systemctl is-active haproxy; ss -lntp | grep haproxy || true" Click="OnQuickCommand" Padding="8,3" FontSize="11"/>
+                    <Button Content="nft" Tag="nft list table ip doublehop 2>/dev/null || echo 'нет таблицы doublehop'" Click="OnQuickCommand" Padding="8,3" FontSize="11"/>
+                    <Button Content="docker" Tag="docker ps --format '{{.Names}} {{.Status}}' 2>/dev/null || echo 'docker не установлен'" Click="OnQuickCommand" Padding="8,3" FontSize="11"/>
+                    <Button Content="awg" Tag="awg show awg0 2>/dev/null || echo 'awg0 не поднят'" Click="OnQuickCommand" Padding="8,3" FontSize="11"/>
+                    <Button Content="порты" Tag="ss -lntup" Click="OnQuickCommand" Padding="8,3" FontSize="11"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <Border DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Выполнить" Style="{StaticResource PrimaryButton}"
+                        Click="OnRunClick" Margin="6,0,0,0" Width="110"/>
+                <TextBox x:Name="CommandBox" FontFamily="Consolas" FontSize="12.5" Margin="0"
+                         KeyDown="OnCommandKeyDown" VerticalContentAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
+        <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="8">
+            <TextBox x:Name="OutputBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                     FontFamily="Consolas" FontSize="11.5" Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource TextPrimaryBrush}"
+                     VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"/>
+        </Border>
+    </DockPanel>
+</Window>

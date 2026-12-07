@@ -1,0 +1,84 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ============================================================
+         Единая тема DoubleHop: здесь живут ВСЕ цвета проекта.
+         Стили (Styles.xaml) и конвертеры берут кисти только отсюда.
+         ============================================================ -->
+
+    <!-- палитра -->
+    <Color x:Key="ColorSurface">#0B0D12</Color>
+    <Color x:Key="ColorWindow">#0F1116</Color>
+    <Color x:Key="ColorPanel">#151821</Color>
+    <Color x:Key="ColorCard">#1B1F28</Color>
+    <Color x:Key="ColorCardHover">#222836</Color>
+    <Color x:Key="ColorCardActive">#2E3646</Color>
+    <Color x:Key="ColorEdge">#2A2F3A</Color>
+    <Color x:Key="ColorText">#E6EAF2</Color>
+    <Color x:Key="ColorMuted">#8A93A6</Color>
+    <Color x:Key="ColorDim">#5A6272</Color>
+
+    <!-- семантика -->
+    <Color x:Key="ColorAccent">#4F8CFF</Color>
+    <Color x:Key="ColorPrimary">#2B5FD9</Color>
+    <Color x:Key="ColorPrimaryHover">#3D74F0</Color>
+    <Color x:Key="ColorSuccess">#4ADE80</Color>
+    <Color x:Key="ColorWarning">#FBBF24</Color>
+    <Color x:Key="ColorDanger">#F87171</Color>
+    <Color x:Key="ColorUnknown">#64748B</Color>
+
+    <!-- кисти поверхностей -->
+    <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource ColorSurface}"/>
+    <SolidColorBrush x:Key="WindowBrush" Color="{StaticResource ColorWindow}"/>
+    <SolidColorBrush x:Key="PanelBrush" Color="{StaticResource ColorPanel}"/>
+    <SolidColorBrush x:Key="CardBrush" Color="{StaticResource ColorCard}"/>
+    <SolidColorBrush x:Key="CardHoverBrush" Color="{StaticResource ColorCardHover}"/>
+    <SolidColorBrush x:Key="CardActiveBrush" Color="{StaticResource ColorCardActive}"/>
+    <SolidColorBrush x:Key="EdgeBrush" Color="{StaticResource ColorEdge}"/>
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource ColorText}"/>
+    <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource ColorMuted}"/>
+    <SolidColorBrush x:Key="TextDimBrush" Color="{StaticResource ColorDim}"/>
+
+    <!-- кисти семантики -->
+    <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource ColorAccent}"/>
+    <SolidColorBrush x:Key="PrimaryBrush" Color="{StaticResource ColorPrimary}"/>
+    <SolidColorBrush x:Key="PrimaryHoverBrush" Color="{StaticResource ColorPrimaryHover}"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource ColorSuccess}"/>
+    <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource ColorWarning}"/>
+    <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource ColorDanger}"/>
+    <SolidColorBrush x:Key="UnknownBrush" Color="{StaticResource ColorUnknown}"/>
+
+    <!-- статусы шагов развёртывания -->
+    <SolidColorBrush x:Key="StepPendingBrush" Color="{StaticResource ColorEdge}"/>
+    <SolidColorBrush x:Key="StepRunningBrush" Color="{StaticResource ColorAccent}"/>
+    <SolidColorBrush x:Key="StepDoneBrush" Color="{StaticResource ColorSuccess}"/>
+    <SolidColorBrush x:Key="StepFailedBrush" Color="{StaticResource ColorDanger}"/>
+
+    <!-- доступность узлов и сервисов -->
+    <SolidColorBrush x:Key="HealthOnlineBrush" Color="{StaticResource ColorSuccess}"/>
+    <SolidColorBrush x:Key="HealthDegradedBrush" Color="{StaticResource ColorWarning}"/>
+    <SolidColorBrush x:Key="HealthOfflineBrush" Color="{StaticResource ColorDanger}"/>
+    <SolidColorBrush x:Key="HealthUnknownBrush" Color="{StaticResource ColorUnknown}"/>
+
+    <!-- уровни журнала -->
+    <SolidColorBrush x:Key="LogInfoBrush" Color="{StaticResource ColorMuted}"/>
+    <SolidColorBrush x:Key="LogSuccessBrush" Color="{StaticResource ColorSuccess}"/>
+    <SolidColorBrush x:Key="LogWarningBrush" Color="{StaticResource ColorWarning}"/>
+    <SolidColorBrush x:Key="LogErrorBrush" Color="{StaticResource ColorDanger}"/>
+
+    <!-- палитра карты топологии -->
+    <SolidColorBrush x:Key="MapSurfaceBrush" Color="{StaticResource ColorSurface}"/>
+    <SolidColorBrush x:Key="MapCardBrush" Color="#171A21"/>
+    <SolidColorBrush x:Key="MapCardAltBrush" Color="{StaticResource ColorCard}"/>
+    <SolidColorBrush x:Key="MapHoverBrush" Color="{StaticResource ColorCardHover}"/>
+    <SolidColorBrush x:Key="MapEdgeBrush" Color="{StaticResource ColorEdge}"/>
+    <SolidColorBrush x:Key="MapTextBrush" Color="{StaticResource ColorText}"/>
+    <SolidColorBrush x:Key="MapMutedBrush" Color="{StaticResource ColorMuted}"/>
+    <SolidColorBrush x:Key="MapDimBrush" Color="{StaticResource ColorDim}"/>
+
+    <!-- общие размеры, чтобы карточки выглядели одинаково во всём приложении -->
+    <CornerRadius x:Key="CardRadius">7</CornerRadius>
+    <Thickness x:Key="CardPadding">10,7</Thickness>
+    <Thickness x:Key="CardMargin">0,0,0,5</Thickness>
+
+</ResourceDictionary>

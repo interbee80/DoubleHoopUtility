@@ -1,0 +1,110 @@
+using DoubleHop.Core.Models;
+using DoubleHop.Core.Protocols;
+
+namespace DoubleHop.Core.Profiles;
+
+/// <summary>
+/// Формирует то, что отдаётся клиенту: ссылки для Telegram, готовый конфиг AmneziaWG,
+/// строку подключения SOCKS5. Каждый артефакт можно превратить в QR-код.
+/// </summary>
+public static class ShareLinks
+{
+    public static IReadOnlyList<ShareArtifact> Build(VpnProject project, PublishedService service)
+    {
+        var provider = ProtocolRegistry.TryGet(service.ProtocolKey);
+        if (provider is null)
+            return Array.Empty<ShareArtifact>();
+
+        var context = ProtocolRegistry.CreateContext(project, service);
+
+        return service.ProtocolKey.ToLowerInvariant() switch
+        {
+            "mtproto" => MtProto(context),
+            "amneziawg" => AmneziaWg(context),
+            "socks5" => Socks5(context),
+            _ => Fallback(context, provider)
+        };
+    }
+
+    public static IReadOnlyList<ShareArtifact> BuildAll(VpnProject project) =>
+        project.Services
+            .Where(s => s.Enabled)
+            .SelectMany(s => Build(project, s))
+            .ToList();
+
+    private static List<ShareArtifact> MtProto(ProtocolContext context)
+    {
+        var secret = context.S("secret");
+        var secretArg = context.B("fake_tls", true) ? "dd" + secret : secret;
+        var host = context.EntryHost;
+        var port = context.PublicPort;
+
+        var tg = $"tg://proxy?server={host}&port={port}&secret={secretArg}";
+        var web = $"https://t.me/proxy?server={host}&port={port}&secret={secretArg}";
+
+        return new List<ShareArtifact>
+        {
+            new("MTProto (tg://)", ShareArtifactKind.Link, tg,
+                "Открывается в Telegram: сканируйте QR телефоном или отправьте ссылку в чат «Избранное»."),
+            new("MTProto (t.me)", ShareArtifactKind.Link, web,
+                "Веб-ссылка на тот же прокси — удобно пересылать."),
+            new("MTProto: реквизиты", ShareArtifactKind.Note,
+                $"Сервер: {host}\nПорт: {port}\nСекрет: {secretArg}",
+                "Для ручного ввода в Telegram Desktop.")
+        };
+    }
+
+    private static List<ShareArtifact> AmneziaWg(ProtocolContext context)
+    {
+        var conf = StripComments(context.ProviderBuildClientProfile());
+
+        var details = $"""
+            Endpoint: {context.EntryHost}:{context.PublicPort}
+            Address:  {context.S("client_address")}
+            MTU:      {context.I("mtu", 1420)}
+            DNS:      {context.S("dns")}
+            Jc/S1/S2: {context.I("jc", 5)}/{context.I("s1", 30)}/{context.I("s2", 50)}
+            H1..H4:   {context.S("h1")}, {context.S("h2")}, {context.S("h3")}, {context.S("h4")}
+            PublicKey сервера: {context.S("server_public_key")}
+            """;
+
+        return new List<ShareArtifact>
+        {
+            new("AmneziaWG", ShareArtifactKind.Config, conf,
+                "Импорт в AmneziaWG / WireGuard: файл .conf или QR (сканируется как конфигурация туннеля)."),
+            new("AmneziaWG: реквизиты", ShareArtifactKind.Note, details,
+                "Параметры для ручного ввода: адрес, ключ сервера и обфускация.")
+        };
+    }
+
+    private static List<ShareArtifact> Socks5(ProtocolContext context)
+    {
+        var url = $"socks5://{context.S("user")}:{context.S("password")}@{context.EntryHost}:{context.PublicPort}";
+
+        return new List<ShareArtifact>
+        {
+            new("SOCKS5", ShareArtifactKind.Link, url,
+                "Строка подключения с логином и паролем; подходит для браузера, Telegram и curl.")
+        };
+    }
+
+    private static List<ShareArtifact> Fallback(ProtocolContext context, IProtocolProvider provider) => new()
+    {
+        new($"{provider.Definition.ShortName}: профиль", ShareArtifactKind.Config,
+            StripComments(provider.BuildClientProfile(context)),
+            "Универсальный профиль протокола.")
+    };
+
+    private static string StripComments(string text) =>
+        string.Join("\n", text.Replace("\r\n", "\n").Split('\n')
+            .Where(line => !line.TrimStart().StartsWith('#'))
+            .Select(line => line.TrimEnd()))
+            .Trim();
+}
+
+internal static class ProtocolContextExtensions
+{
+    /// <summary>Сырой клиентский профиль из провайдера без обращения к регистру протоколов.</summary>
+    public static string ProviderBuildClientProfile(this ProtocolContext context) =>
+        ProtocolRegistry.Get(context.Service.ProtocolKey).BuildClientProfile(context);
+}
