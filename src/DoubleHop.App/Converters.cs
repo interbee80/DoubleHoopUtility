@@ -26,6 +26,24 @@ internal static class ThemeBrushes
     }
 }
 
+/// <summary>Флаг включённости: зелёный при true, серый при false (кисти из темы).</summary>
+public sealed class BoolToAccentBrushConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        ThemeBrushes.Get(value is true ? "SuccessBrush" : "TextDimBrush");
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+/// <summary>Показывает элемент, только если значение не пустое (для выбранного пира).</summary>
+public sealed class NullToVisCollapsedConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        value is null ? Visibility.Collapsed : Visibility.Visible;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
 public sealed class HealthToBrushConverter : IValueConverter
 {
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>

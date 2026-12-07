@@ -19,10 +19,18 @@ public static class SshSession
         TransportFor(node).RunCommandAsync(node, command, timeout, ct);
 
     /// <summary>Проверка доступности SSH: вернёт строку вида "DOUBLECHECK_OK ...".</summary>
-    public static Task<SshResult> TestAsync(VpsNode node, CancellationToken ct = default) =>
-        RunCommandAsync(node,
+    public static async Task<SshResult> TestAsync(VpsNode node, CancellationToken ct = default)
+    {
+        var result = await RunCommandAsync(node,
             "echo DOUBLECHECK_OK; (uname -sr 2>/dev/null || true); (uptime -p 2>/dev/null || true)",
             TimeSpan.FromSeconds(25), ct);
+
+        // Удачное подключение — повод запинить host key, если он ещё не сохранён.
+        if (result.Success && string.IsNullOrWhiteSpace(node.Ssh.HostKeyFingerprint))
+            await HostKeyService.EnsureAsync(node, ct);
+
+        return result;
+    }
 
     /// <summary>
     /// Выполняет многострочный bash-скрипт на узле: загружает во /tmp, запускает,
@@ -103,7 +111,7 @@ public static class SshSession
 
         string? publicKey = null;
 
-        if (File.Exists(pubPath))
+        if (File.Exists(pubPath) && new FileInfo(pubPath).Length > 0)
         {
             var text = (await File.ReadAllTextAsync(pubPath, ct)).Trim();
             if (text.Length > 0) publicKey = text;
@@ -119,13 +127,14 @@ public static class SshSession
             if (publicKey.Length == 0)
                 return (keyPath, null, "не удалось получить публичный ключ: " + derive.Combined);
 
+            // Перезаписываем .pub: Windows-версия ssh-keygen оставляет его пустым
             try
             {
-                await File.WriteAllTextAsync(pubPath, publicKey + "\n", ct);
+                File.WriteAllText(pubPath, publicKey + "\n");
             }
             catch
             {
-                // .pub не критичен — ключ уже в памяти
+                // файл не критичен — ключ уже в памяти
             }
         }
 

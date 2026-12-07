@@ -42,17 +42,33 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (p is string key) AddService(key);
         });
 
+        SelectPeerCommand = new RelayCommand(p =>
+        {
+            if (p is AwgPeerViewModel peer) SelectedItem = peer;
+        });
+
+        AddTunnelCommand = new RelayCommand(_ => AddTunnel());
+        RemoveTunnelCommand = new RelayCommand(
+            _ => RemoveTunnel(SelectedTunnel),
+            _ => SelectedTunnel is not null && Project.Tunnels.Count > 1);
+
         RemoveServiceCommand = new RelayCommand(
             _ =>
             {
-                if (SelectedService is not null) RemoveService(SelectedService);
+                if (ServiceForActions is { } service) RemoveService(service);
             },
-            _ => SelectedService is not null);
+            _ => ServiceForActions is not null);
 
         RegenerateSecretsCommand = new RelayCommand(
             _ => SelectedService?.RegenerateSecrets(),
             _ => SelectedService is not null);
     }
+
+    public RelayCommand AddTunnelCommand { get; }
+    public RelayCommand RemoveTunnelCommand { get; }
+
+    /// <summary>Выбор пира из списка внутри карточки протокола.</summary>
+    public RelayCommand SelectPeerCommand { get; }
 
     public RelayCommand AddProtocolCommand { get; }
     public RelayCommand RemoveServiceCommand { get; }
@@ -66,6 +82,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>Единый список схемы: сначала узлы, затем протоколы. Один селект на всё.</summary>
     public ObservableCollection<object> SchemeItems { get; } = new();
+
+    private TunnelViewModel? _tunnel;
+    public TunnelViewModel? Tunnel => _tunnel;
 
     public IReadOnlyList<ProtocolDefinition> ProtocolCatalog => ProtocolRegistry.Definitions;
 
@@ -83,16 +102,29 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(HasSelectedService));
             OnPropertyChanged(nameof(SelectedServiceId));
             OnPropertyChanged(nameof(SelectedNodeId));
+            OnPropertyChanged(nameof(SelectedPeerId));
+            OnPropertyChanged(nameof(SelectedTunnelId));
+            OnPropertyChanged(nameof(ServiceForActions));
         }
     }
 
     public NodeViewModel? SelectedNode => SelectedItem as NodeViewModel;
     public ServiceViewModel? SelectedService => SelectedItem as ServiceViewModel;
 
+    /// <summary>
+    /// Протокол для операций удаления: сам протокол либо тот, чей пир сейчас выбран —
+    /// иначе кнопка удаления молча ничего не делает, когда в списке выбран пир.
+    /// </summary>
+    public ServiceViewModel? ServiceForActions =>
+        SelectedService ?? (SelectedItem as AwgPeerViewModel)?.Service;
+    public TunnelViewModel? SelectedTunnel => SelectedItem as TunnelViewModel;
+
     public bool HasSelectedNode => SelectedNode is not null;
     public bool HasSelectedService => SelectedService is not null;
     public Guid? SelectedServiceId => SelectedService?.Id;
     public Guid? SelectedNodeId => SelectedNode?.Id;
+    public Guid? SelectedPeerId => (SelectedItem as AwgPeerViewModel)?.Id;
+    public Guid? SelectedTunnelId => SelectedTunnel?.Id;
 
     private TopologyModel? _topology;
     public TopologyModel? Topology
@@ -163,6 +195,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Nodes.Clear();
         Services.Clear();
         SchemeItems.Clear();
+
+        Project.EnsureTunnels();
+
+        // туннелей может быть несколько — каждый отдельным элементом схемы
+        foreach (var tunnel in Project.Tunnels)
+            SchemeItems.Add(new TunnelViewModel(tunnel, OnTunnelChanged));
+
+        _tunnel = SchemeItems.OfType<TunnelViewModel>().FirstOrDefault();
 
         foreach (var node in Project.Nodes)
         {
@@ -262,6 +302,234 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return vm;
     }
 
+    /// <summary>
+    /// <summary>Добавляет ещё один туннель A ↔ B со своим интерфейсом, подсетью и портом.</summary>
+    public TunnelViewModel AddTunnel()
+    {
+        var index = Project.Tunnels.Count + 1;
+
+        var tunnel = new TunnelConfig
+        {
+            Name = $"Туннель {index}",
+            Interface = index == 1 ? TunnelBuilder.DefaultInterface : $"dhtun{index}",
+            ListenPort = NextFreeTunnelPort(),
+            PeerA = new TunnelPeer { Address = $"10.{100 + index}.0.2/24" },
+            PeerB = new TunnelPeer { Address = $"10.{100 + index}.0.1/24" }
+        };
+
+        tunnel.EnsureSecrets();
+        Project.Tunnels.Add(tunnel);
+
+        var vm = new TunnelViewModel(tunnel, OnTunnelChanged);
+        var insertAt = SchemeItems.OfType<TunnelViewModel>().Count();
+        SchemeItems.Insert(insertAt, vm);
+
+        SelectedItem = vm;
+        Save();
+        RefreshTopology();
+
+        AddLog(LogLevel.Success, "Туннель добавлен",
+            $"{tunnel.Name}: интерфейс {tunnel.Interface}, {tunnel.PeerB.Address}, порт {tunnel.ListenPort}");
+
+        return vm;
+    }
+
+    /// <summary>Убирает туннель; последний удалить нельзя — схема без туннеля не работает.</summary>
+    public void RemoveTunnel(TunnelViewModel? tunnel)
+    {
+        if (tunnel is null || Project.Tunnels.Count <= 1) return;
+
+        Project.Tunnels.Remove(tunnel.Model);
+        SchemeItems.Remove(tunnel);
+
+        foreach (var service in Project.Services.Where(s => s.TunnelId == tunnel.Id))
+            service.TunnelId = Project.Tunnels[0].Id;
+
+        SelectedItem = SchemeItems.FirstOrDefault();
+        Save();
+        RefreshTopology();
+
+        AddLog(LogLevel.Warning, "Туннель удалён", tunnel.Name);
+    }
+
+    private int NextFreeTunnelPort()
+    {
+        var used = Project.Tunnels.Select(t => t.ListenPort).ToHashSet();
+        var port = 51820;
+
+        while (used.Contains(port) && port < 65000) port++;
+        return port;
+    }
+    /// Копия протокола: настройки переносятся как есть, меняются только идентификатор,
+    /// публичный порт (чтобы не конфликтовал) и метка.
+    /// </summary>
+    public ServiceViewModel DuplicateService(ServiceViewModel source)
+    {
+        var copy = new PublishedService
+        {
+            ProtocolKey = source.Model.ProtocolKey,
+            EntryNodeId = source.Model.EntryNodeId,
+            ExitNodeId = source.Model.ExitNodeId,
+            TargetPort = source.Model.TargetPort,
+            PublicPort = NextFreePort(source.Model.PublicPort + 1),
+            Enabled = source.Model.Enabled,
+            Label = NextFreeLabel(source)
+        };
+
+        foreach (var pair in source.Model.Settings)
+            copy.Settings[pair.Key] = pair.Value;
+
+        // Ключи и прочие секреты остаются своими: копия не должна делить криптографию
+        // с оригиналом, иначе два протокола будут выдавать себя за один и тот же узел.
+        ClearSecrets(copy);
+        ProtocolRegistry.Get(copy.ProtocolKey).EnsureSecrets(copy);
+
+        // Туннельный протокол нельзя копировать «как есть»: два одинаковых контейнера и
+        // интерфейса на одном узле — это один хоп, а не два. Копии даём своё имя,
+        // свой интерфейс, свою подсеть и свой порт.
+        if (copy.ProtocolKey == "amneziawg")
+            MakeTunnelCopyDistinct(copy, source.Model.ProtocolKey);
+
+        Project.Services.Add(copy);
+
+        var vm = new ServiceViewModel(copy, () => Project);
+        vm.Changed += OnServiceChanged;
+
+        Services.Add(vm);
+        SchemeItems.Add(vm);
+
+        // вставляем копию сразу после оригинала в общем списке схемы
+        var originIndex = SchemeItems.IndexOf(source);
+        if (originIndex >= 0)
+        {
+            SchemeItems.Remove(vm);
+            SchemeItems.Insert(originIndex + 1, vm);
+        }
+
+        SelectedItem = vm;
+        RefreshTopology();
+
+        AddLog(LogLevel.Success, "Протокол скопирован",
+            $"{source.DisplayName} → {vm.DisplayName}: A:{vm.PublicPort} → B:{vm.TargetPort}");
+
+        return vm;
+    }
+
+    /// <summary>
+    /// Делает копию туннельного протокола самостоятельным хопом: уникальные контейнер,
+    /// имя интерфейса, подсеть туннеля и порт назначения на узле B.
+    /// </summary>
+    private void MakeTunnelCopyDistinct(PublishedService copy, string protocolKey)
+    {
+        var others = Project.Services
+            .Where(s => !ReferenceEquals(s, copy) && s.ProtocolKey == protocolKey)
+            .ToList();
+
+        var usedContainers = others.Select(s => s.Setting("container")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var usedIfaces = others.Select(s => s.Setting("iface")).Where(v => v.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var usedTargetPorts = others.Select(s => s.TargetPort).ToHashSet();
+
+        // контейнер: doublehop-amneziawg → doublehop-amneziawg-2
+        var baseContainer = string.IsNullOrWhiteSpace(copy.Setting("container"))
+            ? "doublehop-amneziawg"
+            : copy.Setting("container");
+
+        var container = baseContainer;
+        var index = 2;
+        while (usedContainers.Contains(container))
+        {
+            container = $"{baseContainer.TrimEnd('-')}-{index}";
+            index++;
+        }
+
+        copy.Set("container", container);
+
+        // интерфейс: awg0 → awg1, awg2…
+        var iface = 0;
+        while (usedIfaces.Contains($"awg{iface}")) iface++;
+        copy.Set("iface", $"awg{iface}");
+
+        // подсеть туннеля: берём следующий свободный второй октет
+        var usedSubnets = others
+            .Select(s => SubnetOf(s.Setting("server_address")))
+            .Where(v => v.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var (server, client) = NextFreeTunnelSubnet(usedSubnets);
+        copy.Set("server_address", server);
+        copy.Set("client_address", client);
+
+        // порт на узле B — тоже свой
+        var targetPort = copy.TargetPort;
+        while (usedTargetPorts.Contains(targetPort) && targetPort < 65535) targetPort++;
+        copy.TargetPort = targetPort;
+    }
+
+    /// <summary>Подсеть адреса вида 10.66.66.1/24 → 10.66.66.0/24.</summary>
+    private static string SubnetOf(string address)
+    {
+        var parts = address.Split('/');
+        if (parts.Length != 2) return "";
+
+        var octets = parts[0].Split('.');
+        if (octets.Length != 4 || !int.TryParse(parts[1], out var prefix)) return "";
+
+        if (prefix >= 24)
+            return $"{octets[0]}.{octets[1]}.{octets[2]}.0/24";
+
+        if (prefix >= 16)
+            return $"{octets[0]}.{octets[1]}.0.0/16";
+
+        return $"{octets[0]}.0.0.0/8";
+    }
+
+    /// <summary>Следующая свободная подсеть туннеля (серверный и клиентский адреса).</summary>
+    private static (string Server, string Client) NextFreeTunnelSubnet(IReadOnlySet<string> used)
+    {
+        for (var second = 20; second < 250; second++)
+        {
+            var candidate = $"10.{second}.10.0/24";
+            if (used.Contains(candidate)) continue;
+
+            return ($"10.{second}.10.1/24", $"10.{second}.10.2/32");
+        }
+
+        return ("10.250.10.1/24", "10.250.10.2/32");
+    }
+
+    /// <summary>
+    /// Очищает сгенерированные секреты сервиса, чтобы копия получила собственные
+    /// (иначе два протокола делили бы ключи и выдавали себя за один узел).
+    /// </summary>
+    private static void ClearSecrets(PublishedService service)
+    {
+        var definition = ProtocolRegistry.Get(service.ProtocolKey).Definition;
+
+        foreach (var field in definition.Fields.Where(f => f.IsGenerated && !f.IsDerived))
+            service.Set(field.Key, "");
+    }
+
+    /// <summary>Метка копии: «основной» → «основной (копия)», далее с номером.</summary>
+    private string NextFreeLabel(ServiceViewModel source)
+    {
+        var baseLabel = string.IsNullOrWhiteSpace(source.Model.Label)
+            ? source.Definition.ShortName
+            : source.Model.Label;
+
+        var taken = Project.Services.Select(s => s.Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var candidate = $"{baseLabel} (копия)";
+        var index = 2;
+        while (taken.Contains(candidate))
+        {
+            candidate = $"{baseLabel} (копия {index})";
+            index++;
+        }
+
+        return candidate;
+    }
+
     public void RemoveService(ServiceViewModel service)
     {
         service.Changed -= OnServiceChanged;
@@ -282,7 +550,45 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return port;
     }
 
-    private void OnServiceChanged() => RefreshTopology();
+    private void OnServiceChanged()
+    {
+        // пир мог быть удалён — тогда держать его выбранным нельзя
+        if (SelectedItem is AwgPeerViewModel peer &&
+            !Services.Any(s => s.Peers.Contains(peer)))
+        {
+            SelectedItem = peer.Service ?? (object?)Services.FirstOrDefault() ?? SchemeItems.FirstOrDefault();
+        }
+
+        RefreshTopology();
+    }
+
+    private void OnTunnelChanged()
+    {
+        Project.EnsureTunnels();
+        RefreshTopology();
+        OnPropertyChanged(nameof(Tunnel));
+    }
+
+    /// <summary>Выбор туннеля кликом по карте.</summary>
+    public void SelectTunnelById(Guid id)
+    {
+        var tunnel = SchemeItems.OfType<TunnelViewModel>().FirstOrDefault(t => t.Id == id);
+        if (tunnel is not null) SelectedItem = tunnel;
+    }
+
+    /// <summary>Выбор пира кликом по карте.</summary>
+    public void SelectPeerById(Guid id)
+    {
+        foreach (var service in Services.Where(s => s.SupportsPeers))
+        {
+            var peer = service.Peers.FirstOrDefault(p => p.Id == id);
+            if (peer is not null)
+            {
+                SelectedItem = peer;
+                return;
+            }
+        }
+    }
 
     public void SelectServiceById(Guid id)
     {
@@ -360,7 +666,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var model = new TopologyModel
         {
             Title = Project.Name,
-            Subtitle = $"схема: клиент → {entry.Name} → {exit.Name} → интернет",
+            Subtitle = $"схема: пиры → протоколы → {entry.Name} → туннели → {exit.Name} → интернет",
             UpdatedAt = snapshot.CheckedAt,
             Entry = new NodeCardModel
             {
@@ -410,6 +716,41 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 Status = StatusOf(service),
                 HopKind = service.HopLine,
                 Characteristics = service.Characteristics.ToList()
+            });
+        }
+
+        // --- пиры интерфейсов AmneziaWG: самое левое звено схемы ---
+        foreach (var service in Services.Where(s => s.SupportsPeers))
+        {
+            foreach (var peer in service.Peers)
+            {
+                model.Peers.Add(new PeerCardModel
+                {
+                    Id = peer.Id,
+                    Name = string.IsNullOrWhiteSpace(peer.Name) ? "устройство" : peer.Name,
+                    Address = peer.Address,
+                    Enabled = peer.Enabled,
+                    Health = peer.Enabled ? service.Health : HealthState.Unknown,
+                    Detail = $"{service.Definition.ShortName}: интерфейс {service.Model.Setting("iface")}"
+                });
+            }
+        }
+
+        // --- туннели A ↔ B: между узлами ---
+        foreach (var tunnel in Project.Tunnels)
+        {
+            model.Tunnels.Add(new TunnelCardModel
+            {
+                Id = tunnel.Id,
+                Name = string.IsNullOrWhiteSpace(tunnel.Name) ? "Туннель" : tunnel.Name,
+                Interface = string.IsNullOrWhiteSpace(tunnel.Interface) ? "dhtun" : tunnel.Interface,
+                Subnet = DoubleHop.Core.Protocols.Providers.TunnelMath.Subnet(tunnel.PeerB.Address),
+                Ports = $"A {tunnel.PeerA.Address} ↔ B {tunnel.PeerB.Address}",
+                Enabled = tunnel.Enabled,
+                Health = entry.Health == HealthState.Online && exit.Health == HealthState.Online
+                    ? HealthState.Online
+                    : HealthState.Unknown,
+                Detail = $"MTU {tunnel.Mtu}, порт {tunnel.ListenPort}"
             });
         }
 
@@ -466,20 +807,52 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     // ---------- SSH ----------
 
+    /// <summary>Сбрасывает запинненный host key узла (и запись в known_hosts).</summary>
+    public async Task ResetHostKeyAsync(NodeViewModel node)
+    {
+        var previous = node.HostKeyFingerprint;
+        var knownHostsCleared = await HostKeyService.ResetAsync(node.Model);
+
+        node.Reload();
+        Save();
+
+        AddLog(LogLevel.Success, $"Host key {node.Name}",
+            previous.Length > 0 ? $"отпечаток сброшен (был {previous})" : "отпечаток и так был пуст");
+        AddLog(LogLevel.Info, $"Host key {node.Name}",
+            knownHostsCleared ? "запись удалена из known_hosts" : "в known_hosts записи не было");
+
+        StatusText = "host key сброшен — нажмите «Проверить SSH», чтобы запинить заново";
+    }
+
     public async Task TestSshAsync(NodeViewModel node)
     {
         AddLog(LogLevel.Info, $"SSH {node.Name}", $"подключение к {node.SshUser}@{node.SshHost}:{node.SshPort}...");
+        AddLog(LogLevel.Info, $"SSH {node.Name}", SshTransportFactory.Describe(node.Model));
         var result = await SshSession.TestAsync(node.Model);
+
+        if (result.Success && string.IsNullOrWhiteSpace(node.HostKeyFingerprint))
+        {
+            // OpenSSH-транспорт сам отпечаток не запрашивает — берём его явно
+            // (ssh-keyscan, диагностика plink или наш known_hosts).
+            var fingerprint = await HostKeyService.EnsureAsync(node.Model);
+
+            if (!string.IsNullOrWhiteSpace(fingerprint))
+            {
+                node.HostKeyFingerprint = fingerprint;
+                node.Reload();
+                AddLog(LogLevel.Info, $"SSH {node.Name}", $"host key запиннен: {fingerprint}");
+            }
+            else
+            {
+                AddLog(LogLevel.Warning, $"SSH {node.Name}",
+                    "подключение прошло, но отпечаток host key получить не удалось");
+            }
+        }
+
         AddLog(result.Success ? LogLevel.Success : LogLevel.Error, $"SSH {node.Name}", result.Combined);
 
         if (!result.Success && SshErrorHints.Explain(result.Combined) is { } hint)
             AddLog(LogLevel.Warning, $"SSH {node.Name}: подсказка", hint);
-
-        if (result.Success && string.IsNullOrWhiteSpace(node.HostKeyFingerprint))
-        {
-            node.HostKeyFingerprint = node.Model.Ssh.HostKeyFingerprint;
-            AddLog(LogLevel.Info, $"SSH {node.Name}", $"host key запиннен: {node.HostKeyFingerprint}");
-        }
     }
 
     public async Task InstallSshKeyAsync(NodeViewModel node)
@@ -498,12 +871,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         {
             node.PrivateKeyPath = keyPath!;
             node.AuthByKey = true;
+            node.Reload();
             AddLog(LogLevel.Success, "SSH-ключ",
                 $"ключ установлен на {node.Name}. Аутентификация переключена на ключ ({keyPath}).");
         }
         else
         {
             AddLog(LogLevel.Error, "SSH-ключ", result.Combined);
+
+            if (SshErrorHints.Explain(result.Combined) is { } keyHint)
+                AddLog(LogLevel.Warning, "SSH-ключ: подсказка", keyHint);
         }
     }
 
@@ -533,8 +910,47 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void AddLog(LogLevel level, string title, string text)
     {
-        Dispatch(() => Log.Add(new LogLine(DateTimeOffset.Now, level, title, text)));
-        if (Log.Count > 500) Log.RemoveAt(0);
+        var line = new LogLine(DateTimeOffset.Now, level, title, text);
+
+        // ВАЖНО: и добавление, и обрезка — строго в UI-потоке.
+        // Иначе ObservableCollection меняется из фонового потока, и WPF падает
+        // с «ItemsControl не соответствует своему источнику элементов».
+        Dispatch(() =>
+        {
+            // сначала обрезаем, потом добавляем: одна строка — одно изменение коллекции
+            while (Log.Count >= 500)
+                Log.RemoveAt(0);
+
+            Log.Add(line);
+        });
+
+        AppendToJournalFile(line);
+    }
+
+    private static readonly object JournalLock = new();
+
+    /// <summary>Дублирует журнал в файл — чтобы разбирать сбои без скриншотов.</summary>
+    private static void AppendToJournalFile(LogLine line)
+    {
+        try
+        {
+            var path = AppPaths.JournalFile;
+
+            lock (JournalLock)
+            {
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > 2 * 1024 * 1024)
+                    File.WriteAllText(path, "");
+
+                File.AppendAllText(path,
+                    $"{line.At:yyyy-MM-dd HH:mm:ss}  {line.Level.ToString().ToUpperInvariant(),-7} " +
+                    $"{line.Title} | {line.Text.Replace("\r\n", "\n").Replace("\n", " / ")}{Environment.NewLine}");
+            }
+        }
+        catch
+        {
+            // журнал на диске вспомогательный: его сбой не должен ломать приложение
+        }
     }
 
     private static void Dispatch(Action action)

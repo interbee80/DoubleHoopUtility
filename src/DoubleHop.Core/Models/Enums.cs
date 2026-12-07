@@ -42,5 +42,11 @@ public enum SettingFieldKind
     Number = 1,
     Secret = 2,
     Boolean = 3,
-    Choice = 4
+    Choice = 4,
+
+    /// <summary>Приватный ключ: можно сгенерировать, если поле пустое.</summary>
+    PrivateKey = 5,
+
+    /// <summary>Публичный ключ: только чтение, вычисляется из приватного.</summary>
+    PublicKey = 6
 }

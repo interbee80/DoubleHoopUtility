@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using DoubleHop.Core.Models;
 using DoubleHop.Core.Protocols;
 
@@ -51,7 +52,9 @@ public static class ComposeBuilder
     /// <summary>docker-compose.yml узла B: все протоколы в контейнерах.</summary>
     public static string BuildExitCompose(VpnProject project)
     {
-        var services = DockerServices(project);
+        // На B остаются протоколы, которые завершаются на выходном узле.
+        // Клиентский AmneziaWG поднимается на узле A и уходит в туннель.
+        var services = DockerServices(project).Where(s => s.ProtocolKey != "amneziawg").ToList();
         var sb = new StringBuilder();
 
         sb.AppendLine("# DoubleHop :: docker-compose.yml для узла B (выход)");
@@ -72,6 +75,13 @@ public static class ComposeBuilder
             sb.AppendLine("    restart: \"no\"");
         }
 
+        var usedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Туннель A <-> B: на узле B это серверная сторона
+        foreach (var tunnel in project.Tunnels.Where(t => t.Enabled))
+            AppendFragment(sb, TunnelBuilder.ComposeFragment(tunnel), $"туннель «{tunnel.Name}»", usedKeys, usedContainers);
+
         foreach (var service in services)
         {
             var provider = ProtocolRegistry.Get(service.ProtocolKey);
@@ -80,13 +90,78 @@ public static class ComposeBuilder
 
             if (fragment is null) continue;
 
-            sb.AppendLine();
-            sb.Append(fragment.TrimEnd());
-            sb.AppendLine();
+            AppendFragment(sb, fragment, provider.Definition.DisplayName, usedKeys, usedContainers);
         }
 
         sb.AppendLine();
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Добавляет фрагмент сервиса, не допуская дублей: одинаковый контейнер означает
+    /// тот же хоп и второй раз не описывается, занятый ключ получает суффикс.
+    /// </summary>
+    private static void AppendFragment(StringBuilder sb, string fragment, string? displayName,
+        HashSet<string> keys, HashSet<string> containers)
+    {
+        var key = ComposeKey(fragment);
+        var container = ContainerName(fragment);
+
+        if (container is not null && !containers.Add(container))
+        {
+            sb.AppendLine();
+            sb.AppendLine($"  # {displayName}: пропущен — контейнер {container} " +
+                          "уже описан выше (совпадают адрес и хоп)");
+            return;
+        }
+
+        if (key is not null && !keys.Add(key))
+        {
+            var unique = key;
+            var index = 2;
+            while (!keys.Add(unique = $"{key}-{index}")) index++;
+
+            fragment = RenameServiceKey(fragment, key, unique);
+        }
+
+        sb.AppendLine();
+        sb.Append(fragment.TrimEnd());
+        sb.AppendLine();
+    }
+    /// <summary>Ключ сервиса из фрагмента compose (первая строка, заканчивающаяся двоеточием).</summary>
+    private static string? ComposeKey(string fragment)
+    {
+        foreach (var line in fragment.Replace("\r\n", "\n").Split('\n'))
+        {
+            var trimmed = line.TrimStart();
+            if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
+
+            return trimmed.EndsWith(':') ? trimmed[..^1].Trim() : null;
+        }
+
+        return null;
+    }
+
+    private static string? ContainerName(string fragment)
+    {
+        var match = Regex.Match(fragment, @"^\s*container_name:\s*(\S+)\s*$", RegexOptions.Multiline);
+        return match.Success ? match.Groups[1].Value.Trim('"', '\'') : null;
+    }
+
+    private static string RenameServiceKey(string fragment, string oldKey, string newKey)
+    {
+        var lines = fragment.Replace("\r\n", "\n").Split('\n').ToList();
+
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (lines[i].Trim() == oldKey + ":")
+            {
+                lines[i] = lines[i].Replace(oldKey + ":", newKey + ":");
+                break;
+            }
+        }
+
+        return string.Join("\n", lines);
     }
 
     /// <summary>Переменные окружения сервиса в формате .env.</summary>
@@ -125,6 +200,25 @@ public static class ComposeBuilder
         sb.AppendLine($"name: {ProjectName}");
         sb.AppendLine();
         sb.AppendLine("services:");
+
+        var entryKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entryContainers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Туннель A <-> B: на узле A это клиентская сторона
+        foreach (var tunnel in project.Tunnels.Where(t => t.Enabled))
+            AppendFragment(sb, TunnelBuilder.ComposeFragment(tunnel), $"туннель «{tunnel.Name}»", entryKeys, entryContainers);
+
+        // Клиентский AmneziaWG поднимается здесь, на входном узле
+        foreach (var service in DockerServices(project).Where(s => s.ProtocolKey == "amneziawg"))
+        {
+            var provider = ProtocolRegistry.Get(service.ProtocolKey);
+            var context = ProtocolRegistry.CreateContext(project, service);
+            var fragment = provider.BuildComposeService(context);
+
+            if (fragment is null) continue;
+
+            AppendFragment(sb, fragment, provider.Definition.DisplayName, entryKeys, entryContainers);
+        }
 
         if (!hasTcp && !hasUdp)
         {

@@ -3,6 +3,7 @@ using System.Windows.Media;
 using DoubleHop.App.Mvvm;
 using DoubleHop.Core.Models;
 using DoubleHop.Core.Protocols;
+using DoubleHop.Core.Security;
 
 namespace DoubleHop.App.ViewModels;
 
@@ -25,10 +26,96 @@ public sealed class ServiceViewModel : ObservableObject
             if (string.IsNullOrEmpty(value) && !string.IsNullOrEmpty(field.DefaultValue))
                 value = field.DefaultValue;
 
-            Fields.Add(new SettingFieldViewModel(field, value, OnFieldChanged));
+            var captured = field;
+            Fields.Add(new SettingFieldViewModel(field, value, OnFieldChanged,
+                generate: captured.Kind == SettingFieldKind.PrivateKey
+                    ? () => WireGuardKeyPair.Generate().PrivateKey
+                    : null));
         }
 
         _accent = ParseColor(Provider.Definition.Accent);
+
+        AddPeerCommand = new RelayCommand(_ => AddPeer());
+        RemovePeerCommand = new RelayCommand(p => RemovePeer(p as AwgPeerViewModel ?? SelectedPeer),
+            p => (p as AwgPeerViewModel ?? SelectedPeer) is not null);
+
+        ReloadPeers();
+    }
+
+    /// <summary>Пересобирает список пиров из модели.</summary>
+    public void ReloadPeers()
+    {
+        Peers.Clear();
+
+        if (!SupportsPeers) return;
+
+        foreach (var peer in Model.Peers)
+            Peers.Add(new AwgPeerViewModel(peer, OnPeerChanged, NextPeerAddress) { Service = this });
+    }
+
+    private void OnPeerChanged()
+    {
+        Provider.EnsureSecrets(Model);
+        SyncFieldsFromModel();
+        RaiseChanged();
+    }
+
+    /// <summary>Добавляет пир с новым именем и свободным адресом.</summary>
+    public AwgPeerViewModel AddPeer(string? name = null)
+    {
+        var peer = new AwgPeer
+        {
+            Name = string.IsNullOrWhiteSpace(name) ? $"устройство {Model.Peers.Count + 1}" : name.Trim(),
+            Address = NextPeerAddress(),
+            PrivateKey = WireGuardKeyPair.Generate().PrivateKey
+        };
+
+        peer.SyncPublicKey();
+        Model.Peers.Add(peer);
+
+        var vm = new AwgPeerViewModel(peer, OnPeerChanged, NextPeerAddress) { Service = this };
+        Peers.Add(vm);
+        SelectedPeer = vm;
+
+        Provider.EnsureSecrets(Model);
+        SyncFieldsFromModel();
+        RaiseChanged();
+        OnPropertyChanged(nameof(Peers));
+
+        return vm;
+    }
+
+    public void RemovePeer(AwgPeerViewModel? peer)
+    {
+        if (peer is null) return;
+
+        Model.Peers.Remove(peer.Model);
+        Peers.Remove(peer);
+
+        if (ReferenceEquals(SelectedPeer, peer)) SelectedPeer = Peers.FirstOrDefault();
+
+        Provider.EnsureSecrets(Model);
+        SyncFieldsFromModel();
+        RaiseChanged();
+    }
+
+    /// <summary>Первый свободный адрес в подсети интерфейса.</summary>
+    public string NextPeerAddress()
+    {
+        var serverAddress = Model.Setting("server_address");
+        var subnet = DoubleHop.Core.Protocols.Providers.TunnelMath.Subnet(serverAddress);
+
+        var hostBase = subnet.EndsWith("/24", StringComparison.Ordinal) ? subnet[..^4] : "10.20.20.";
+
+        var used = Model.Peers.Select(p => p.Address).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        for (var host = 2; host < 255; host++)
+        {
+            var candidate = $"{hostBase}{host}/32";
+            if (!used.Contains(candidate)) return candidate;
+        }
+
+        return $"{hostBase}250/32";
     }
 
     public PublishedService Model { get; }
@@ -39,7 +126,43 @@ public sealed class ServiceViewModel : ObservableObject
 
     public Guid Id => Model.Id;
 
+    /// <summary>Доступные туннели A ↔ B (для выбора транспорта протокола).</summary>
+    public IReadOnlyList<TunnelOption> TunnelOptions =>
+        _projectAccessor().Tunnels
+            .Select(t => new TunnelOption(t.Id, string.IsNullOrWhiteSpace(t.Name) ? "Туннель" : t.Name))
+            .ToList();
+
+    /// <summary>
+    /// Выбор туннеля показываем всегда, когда туннель есть: протокол должен явно
+    /// знать, через какой туннель A ↔ B уходит его трафик.
+    /// </summary>
+    public bool HasTunnelChoice => TunnelOptions.Count > 0;
+
+    /// <summary>Туннель, через который идёт протокол (пусто — первый).</summary>
+    public Guid? TunnelId
+    {
+        get => Model.TunnelId ?? TunnelOptions.FirstOrDefault()?.Id;
+        set
+        {
+            if (Model.TunnelId == value) return;
+            Model.TunnelId = value;
+            OnPropertyChanged();
+            RaiseChanged();
+        }
+    }
+
     public ObservableCollection<SettingFieldViewModel> Fields { get; } = new();
+
+    /// <summary>Пиры интерфейса AmneziaWG: у каждого своё устройство.</summary>
+    public ObservableCollection<AwgPeerViewModel> Peers { get; } = new();
+
+    /// <summary>Секция «Пиры» показывается только у AmneziaWG.</summary>
+    public bool SupportsPeers => Model.ProtocolKey.Equals("amneziawg", StringComparison.OrdinalIgnoreCase);
+
+    public AwgPeerViewModel? SelectedPeer { get; set; }
+
+    public RelayCommand AddPeerCommand { get; }
+    public RelayCommand RemovePeerCommand { get; }
 
     private readonly Color _accent;
     public Color Accent => _accent;
@@ -196,25 +319,52 @@ public sealed class ServiceViewModel : ObservableObject
         RaiseChanged();
     }
 
+    private bool _syncing;
+
     private void OnFieldChanged()
     {
+        if (_syncing) return;
+
         foreach (var field in Fields)
             Model.Settings[field.Key] = field.Value;
+
+        // Публичные ключи всегда пересчитываются из приватных
+        ApplyDerived();
 
         RaiseChanged();
     }
 
+    /// <summary>Пересчитывает вычисляемые поля (публичные ключи) и обновляет их в UI.</summary>
+    public void ApplyDerived()
+    {
+        DerivedSettings.Apply(Model, Definition);
+
+        _syncing = true;
+        try
+        {
+            foreach (var field in Fields.Where(f => f.Field.IsDerived))
+                field.SetValueFromModel(Model.Setting(field.Key));
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
     public void SyncFieldsFromModel()
     {
-        foreach (var field in Fields)
+        _syncing = true;
+        try
         {
-            var value = Model.Setting(field.Key);
-            if (value != field.Value)
-            {
-                field.Value = value;
-            }
+            foreach (var field in Fields)
+                field.SetValueFromModel(Model.Setting(field.Key));
+        }
+        finally
+        {
+            _syncing = false;
         }
 
+        ApplyDerived();
         RaiseAll();
     }
 
@@ -243,4 +393,9 @@ public sealed class ServiceViewModel : ObservableObject
             return Colors.SlateGray;
         }
     }
+}
+/// <summary>Пункт выбора туннеля для протокола.</summary>
+public sealed record TunnelOption(Guid Id, string Name)
+{
+    public override string ToString() => Name;
 }

@@ -1,3 +1,4 @@
+using System.IO;
 using DoubleHop.Core.Models;
 using DoubleHop.Core.Security;
 using DoubleHop.Core.Ssh;
@@ -149,7 +150,48 @@ public sealed class NodeViewModel : ObservableObject
             Model.Ssh.PrivateKeyPath = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(TransportHint));
+            OnPropertyChanged(nameof(SshPublicKey));
+            OnPropertyChanged(nameof(CanGenerateSshKey));
+            OnPropertyChanged(nameof(SshKeyState));
         }
+    }
+
+    /// <summary>
+    /// Публичная часть SSH-ключа — только чтение: читается из файла приватного ключа.
+    /// </summary>
+    public string SshPublicKey => SshKeyInfo.PublicKeyOf(PrivateKeyPath);
+
+    /// <summary>Генерировать можно, только если ключа ещё нет.</summary>
+    public bool CanGenerateSshKey => string.IsNullOrWhiteSpace(PrivateKeyPath) || !File.Exists(PrivateKeyPath);
+
+    public string SshKeyState =>
+        string.IsNullOrWhiteSpace(PrivateKeyPath) ? "ключ не задан"
+        : !File.Exists(PrivateKeyPath) ? "файл ключа не найден"
+        : "ключ на месте";
+
+    /// <summary>Обновляет все свойства из модели (после операций, менявших модель напрямую).</summary>
+    public void Reload()
+    {
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(RoleLabel));
+        OnPropertyChanged(nameof(PublicAddress));
+        OnPropertyChanged(nameof(PrivateAddress));
+        OnPropertyChanged(nameof(PublicInterface));
+        OnPropertyChanged(nameof(Notes));
+        OnPropertyChanged(nameof(SshHost));
+        OnPropertyChanged(nameof(SshPort));
+        OnPropertyChanged(nameof(SshUser));
+        OnPropertyChanged(nameof(AuthByPassword));
+        OnPropertyChanged(nameof(AuthByKey));
+        OnPropertyChanged(nameof(PrivateKeyPath));
+        OnPropertyChanged(nameof(SshPublicKey));
+        OnPropertyChanged(nameof(CanGenerateSshKey));
+        OnPropertyChanged(nameof(SshKeyState));
+        OnPropertyChanged(nameof(AllowUnknownHostKey));
+        OnPropertyChanged(nameof(HostKeyFingerprint));
+        OnPropertyChanged(nameof(Summary));
+        OnPropertyChanged(nameof(TransportHint));
     }
 
     /// <summary>Пароль в открытом виде только в памяти; в проект пишется через DPAPI.</summary>

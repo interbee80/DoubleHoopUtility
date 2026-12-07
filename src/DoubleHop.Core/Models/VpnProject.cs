@@ -11,6 +11,22 @@ public sealed class VpnProject
 
     public List<PublishedService> Services { get; set; } = new();
 
+    /// <summary>
+    /// Туннели A ↔ B (AmneziaWG): у каждого свои параметры обфускации, обе стороны
+    /// и своё имя интерфейса. Туннелей может быть несколько — протокол выбирает свой.
+    /// </summary>
+    public List<TunnelConfig> Tunnels { get; set; } = new();
+
+    /// <summary>Первый туннель — тот, что используется по умолчанию.</summary>
+    [JsonIgnore]
+    public TunnelConfig Tunnel => Tunnels.FirstOrDefault() ?? new TunnelConfig();
+
+    /// <summary>Туннель по идентификатору (или первый, если ничего не указано).</summary>
+    public TunnelConfig? FindTunnel(Guid? id) =>
+        id is null or { } && Tunnels.FirstOrDefault(t => t.Id == id) is { } found
+            ? found
+            : Tunnels.FirstOrDefault();
+
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.Now;
 
     [JsonIgnore]
@@ -35,6 +51,35 @@ public sealed class VpnProject
         return project;
     }
 
+    /// <summary>
+    /// Гарантирует хотя бы один туннель, имена интерфейсов и ключи.
+    /// Старый формат с единственным туннелем переносится в список.
+    /// </summary>
+    public void EnsureTunnels()
+    {
+        Tunnels ??= new List<TunnelConfig>();
+
+        // имена интерфейсов: dhtun, dhtun2, dhtun3…
+        var index = 1;
+        foreach (var tunnel in Tunnels)
+        {
+            if (string.IsNullOrWhiteSpace(tunnel.Interface))
+                tunnel.Interface = index == 1 ? "dhtun" : $"dhtun{index}";
+
+            if (string.IsNullOrWhiteSpace(tunnel.Name))
+                tunnel.Name = index == 1 ? "Туннель 1" : $"Туннель {index}";
+
+            tunnel.EnsureSecrets();
+            index++;
+        }
+
+        if (Tunnels.Count > 0) return;
+
+        var first = new TunnelConfig { Name = "Туннель 1", Interface = "dhtun" };
+        first.EnsureSecrets();
+        Tunnels.Add(first);
+    }
+
     /// <summary>Гарантирует наличие ровно одного узла A и одного узла B.</summary>
     public void EnsureDoubleHopShell()
     {
@@ -52,5 +97,7 @@ public sealed class VpnProject
             if (service.EntryNodeId == Guid.Empty) service.EntryNodeId = entry.Id;
             if (service.ExitNodeId == Guid.Empty) service.ExitNodeId = exit.Id;
         }
+
+        EnsureTunnels();
     }
 }

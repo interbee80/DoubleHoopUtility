@@ -32,6 +32,24 @@
                     BorderThickness="1" CornerRadius="8" Padding="8" Margin="0,0,8,0">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="ШАГИ" Style="{StaticResource SectionTitle}" Margin="4,2,0,6"/>
+
+                    <!-- Конфликты схемы: показываются до запуска и во время -->
+                    <Border x:Name="WarningsPanel" DockPanel.Dock="Bottom" Margin="4,8,4,0"
+                            Background="{StaticResource CardBrush}" BorderBrush="{StaticResource WarningBrush}"
+                            BorderThickness="1" CornerRadius="7" Padding="8,6" Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock Text="ЗАМЕЧАНИЯ К СХЕМЕ" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                            <ItemsControl x:Name="WarningsList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" FontSize="10.5" TextWrapping="Wrap"
+                                                   Foreground="{StaticResource WarningBrush}" Margin="0,0,0,3"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
                     <ListBox x:Name="StepList" Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>

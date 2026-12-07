@@ -11,6 +11,12 @@ public static class AppPaths
 
     public static string KnownHostsFile => Path.Combine(DataDirectory, "known_hosts");
 
+    /// <summary>Журнал событий приложения (дублирует панель журнала на диск).</summary>
+    public static string JournalFile => Path.Combine(DataDirectory, "journal.log");
+
+    /// <summary>Лог необработанных исключений.</summary>
+    public static string CrashLogFile => Path.Combine(DataDirectory, "crash.log");
+
     public static string KeysDirectory => Path.Combine(DataDirectory, "keys");
 
     public static string TempDirectory => Path.Combine(DataDirectory, "tmp");

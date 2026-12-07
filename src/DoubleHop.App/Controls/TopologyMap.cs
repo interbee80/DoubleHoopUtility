@@ -38,7 +38,7 @@ public sealed class TopologyMap : FrameworkElement
     private static Brush OfflineBrush => MapBrush("HealthOfflineBrush");
     private static Brush UnknownBrush => MapBrush("HealthUnknownBrush");
 
-    private readonly List<(Rect Rect, Guid Id, bool IsNode)> _hits = new();
+    private readonly List<(Rect Rect, Guid Id, HitKind Kind)> _hits = new();
     private readonly Dictionary<string, Brush> _laneBrushes = new();
 
     private Guid? _hovered;
@@ -80,8 +80,30 @@ public sealed class TopologyMap : FrameworkElement
         set => SetValue(SelectedNodeIdProperty, value);
     }
 
+    public static readonly DependencyProperty SelectedPeerIdProperty = DependencyProperty.Register(
+        nameof(SelectedPeerId), typeof(Guid?), typeof(TopologyMap),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public Guid? SelectedPeerId
+    {
+        get => (Guid?)GetValue(SelectedPeerIdProperty);
+        set => SetValue(SelectedPeerIdProperty, value);
+    }
+
+    public static readonly DependencyProperty SelectedTunnelIdProperty = DependencyProperty.Register(
+        nameof(SelectedTunnelId), typeof(Guid?), typeof(TopologyMap),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public Guid? SelectedTunnelId
+    {
+        get => (Guid?)GetValue(SelectedTunnelIdProperty);
+        set => SetValue(SelectedTunnelIdProperty, value);
+    }
+
     public event EventHandler<Guid>? ServiceActivated;
     public event EventHandler<Guid>? NodeActivated;
+    public event EventHandler<Guid>? PeerActivated;
+    public event EventHandler<Guid>? TunnelActivated;
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -97,76 +119,171 @@ public sealed class TopologyMap : FrameworkElement
 
         DrawHeader(dc, model, width);
 
+        // Колонки схемы: пиры → протоколы → A → туннели → B → интернет
         const double pad = 22;
-        const double clientW = 128;
-        const double internetW = 140;
-        double cardW = 238;
-        double laneGap = 232;
+        const double gap = 24;
 
-        var available = width - pad * 2 - clientW - internetW - 112;
-        var needed = cardW * 2 + laneGap;
-        if (needed > available)
+        var usable = width - pad * 2;
+
+        // базовые ширины колонок, которые масштабируются под окно
+        double peersW = 118, protocolsW = 186, nodeW = 188, tunnelsW = 168, internetW = 116;
+        var baseTotal = peersW + protocolsW + nodeW + tunnelsW + nodeW + internetW + gap * 5;
+
+        if (baseTotal > usable)
         {
-            laneGap = Math.Max(130, available - cardW * 2);
-            if (cardW * 2 + laneGap > available)
-                cardW = Math.Max(150, (available - laneGap) / 2);
+            var k = usable / baseTotal;
+            peersW *= k; protocolsW *= k; nodeW *= k; tunnelsW *= k; internetW *= k;
         }
 
+        var peersX = pad;
+        var protocolsX = peersX + peersW + gap;
+        var entryX = protocolsX + protocolsW + gap;
+        var tunnelsX = entryX + nodeW + gap;
+        var exitX = tunnelsX + tunnelsW + gap;
+        var internetX = Math.Min(exitX + nodeW + gap, width - pad - internetW);
+
+        const double rowH = 60;
+
         var lanes = Math.Max(model.Lanes.Count, 1);
-        const double rowH = 64;
-        var lanesHeight = lanes * rowH;
-        var cardHeight = Math.Max(168, 104 + Math.Min(lanes, 6) * 20);
+        var peersCount = Math.Max(model.Peers.Count, 1);
+        var tunnelsCount = Math.Max(model.Tunnels.Count, 1);
+
+        var rowsHeight = Math.Max(
+            Math.Max(lanes * rowH, peersCount * 52),
+            tunnelsCount * 62);
+
+        var cardHeight = Math.Max(150, Math.Min(rowsHeight + 24, 320));
 
         var contentTop = 78.0;
-        var contentHeight = Math.Max(lanesHeight, cardHeight);
+        var contentHeight = Math.Max(rowsHeight, cardHeight);
         var availableHeight = height - contentTop - 54;
         if (contentHeight > availableHeight) contentHeight = Math.Max(availableHeight, 120);
 
         var centerY = contentTop + contentHeight / 2;
 
-        var clientX = pad;
-        var entryX = clientX + clientW + 56;
-        var exitX = entryX + cardW + laneGap;
-        var internetX = width - pad - internetW;
+        var peersRect = new Rect(peersX, contentTop + 8, peersW, contentHeight - 16);
+        var protocolsRect = new Rect(protocolsX, contentTop + 8, protocolsW, contentHeight - 16);
+        var tunnelsRect = new Rect(tunnelsX, contentTop + 8, tunnelsW, contentHeight - 16);
 
-        var entryRect = new Rect(entryX, centerY - cardHeight / 2, cardW, cardHeight);
-        var exitRect = new Rect(exitX, centerY - cardHeight / 2, cardW, cardHeight);
-        var clientRect = new Rect(clientX, centerY - 36, clientW, 72);
+        var entryRect = new Rect(entryX, centerY - cardHeight / 2, nodeW, cardHeight);
+        var exitRect = new Rect(exitX, centerY - cardHeight / 2, nodeW, cardHeight);
         var internetRect = new Rect(internetX, centerY - 36, internetW, 72);
 
-        // ---- магистрали ----
-        DrawTrunk(dc, new Point(clientRect.Right, clientRect.Top + 36), new Point(entryRect.Left, entryRect.Top + cardHeight / 2), model.Entry.Health);
-        DrawTrunk(dc, new Point(exitRect.Right, exitRect.Top + cardHeight / 2), new Point(internetRect.Left, internetRect.Top + 36), model.Exit.Health);
+        // ---- магистрали между колонками ----
+        DrawTrunk(dc, new Point(peersRect.Right, centerY), new Point(protocolsRect.Left, centerY), model.Entry.Health);
+        DrawTrunk(dc, new Point(protocolsRect.Right, centerY), new Point(entryRect.Left, centerY), model.Entry.Health);
+        DrawTrunk(dc, new Point(entryRect.Right, centerY), new Point(tunnelsRect.Left, centerY), model.Entry.Health);
+        DrawTrunk(dc, new Point(tunnelsRect.Right, centerY), new Point(exitRect.Left, centerY), model.Exit.Health);
+        DrawTrunk(dc, new Point(exitRect.Right, centerY), new Point(internetRect.Left, internetRect.Top + 36), model.Exit.Health);
 
-        // ---- полосы протоколов ----
-        var laneTop = centerY - lanesHeight / 2 + 8;
+        // ---- колонка пиров ----
+        DrawColumnTitle(dc, "ПИРЫ", peersRect);
+        var peerTop = centerY - (model.Peers.Count * 52) / 2.0;
+
+        for (var i = 0; i < model.Peers.Count; i++)
+        {
+            var rect = new Rect(peersRect.X, peerTop + i * 52, peersRect.Width, 46);
+            DrawPeerCard(dc, model.Peers[i], rect);
+        }
+
+        if (model.Peers.Count == 0)
+            DrawColumnHint(dc, "пиров нет", peersRect);
+
+        // ---- колонка протоколов ----
+        DrawColumnTitle(dc, "ПРОТОКОЛЫ", protocolsRect);
+        var laneTop = centerY - (model.Lanes.Count * rowH) / 2.0;
+
         for (var i = 0; i < model.Lanes.Count; i++)
         {
             var lane = model.Lanes[i];
-            var rect = new Rect(entryRect.Right + 12, laneTop + i * rowH, exitRect.Left - entryRect.Right - 24, 58);
+            var rect = new Rect(protocolsRect.X, laneTop + i * rowH, protocolsRect.Width, 54);
             if (rect.Width < 60) continue;
+
             DrawLane(dc, lane, rect);
-            _hits.Add((rect, lane.ServiceId, false));
+            _hits.Add((rect, lane.ServiceId, HitKind.Service));
         }
 
         if (model.Lanes.Count == 0)
+            DrawColumnHint(dc, "протоколов нет", protocolsRect);
+
+        // ---- колонка туннелей ----
+        DrawColumnTitle(dc, "ТУННЕЛИ", tunnelsRect);
+        var tunnelTop = centerY - (model.Tunnels.Count * 62) / 2.0;
+
+        for (var i = 0; i < model.Tunnels.Count; i++)
         {
-            var rect = new Rect(entryRect.Right + 12, laneTop, Math.Max(exitRect.Left - entryRect.Right - 24, 80), 58);
-            DrawEmptyLane(dc, rect);
+            var rect = new Rect(tunnelsRect.X, tunnelTop + i * 62, tunnelsRect.Width, 56);
+            DrawTunnelCard(dc, model.Tunnels[i], rect);
         }
 
-        // ---- узлы ----
-        DrawClient(dc, model, clientRect);
+        if (model.Tunnels.Count == 0)
+            DrawColumnHint(dc, "туннелей нет", tunnelsRect);
+
+        // ---- узлы и интернет ----
         DrawInternet(dc, model, internetRect);
         DrawNodeCard(dc, model.Entry, entryRect, "ВХОД");
         DrawNodeCard(dc, model.Exit, exitRect, "ВЫХОД");
 
-        _hits.Add((entryRect, model.Entry.Id, true));
-        _hits.Add((exitRect, model.Exit.Id, true));
+        _hits.Add((entryRect, model.Entry.Id, HitKind.Node));
+        _hits.Add((exitRect, model.Exit.Id, HitKind.Node));
 
         DrawLegend(dc, model, height);
     }
 
+    private void DrawColumnTitle(DrawingContext dc, string title, Rect column) =>
+        Text(dc, title, column.X, column.Y - 16, 9.5, DimBrush, FontWeights.SemiBold, column.Width);
+
+    private void DrawColumnHint(DrawingContext dc, string hint, Rect column) =>
+        CenterText(dc, hint, column, 10.5, DimBrush, FontWeights.Normal, 0);
+
+    /// <summary>Карточка пира: имя, адрес в туннеле, индикатор состояния.</summary>
+    private void DrawPeerCard(DrawingContext dc, PeerCardModel peer, Rect rect)
+    {
+        var hovered = _hovered == peer.Id;
+        var selected = SelectedPeerId == peer.Id;
+        var status = HealthBrush(peer.Health);
+
+        var border = selected ? MapBrush("AccentBrush") : peer.Enabled ? status : DimBrush;
+        var thickness = selected ? 2.2 : hovered ? 1.6 : 1.1;
+
+        dc.DrawRoundedRectangle(selected || hovered ? HoverBrush : CardBrushAlt,
+            new Pen(border, thickness), rect, 9, 9);
+
+        dc.DrawEllipse(peer.Enabled ? status : DimBrush, null, new Point(rect.X + 12, rect.Y + rect.Height / 2), 3.5, 3.5);
+
+        Text(dc, peer.Name, rect.X + 22, rect.Y + 6, 10.5,
+            peer.Enabled ? TextBrush : DimBrush, FontWeights.SemiBold, rect.Width - 30);
+
+        Text(dc, peer.Address, rect.X + 22, rect.Y + 23, 9.5, MutedBrush, FontWeights.Normal, rect.Width - 30);
+        _hits.Add((rect, peer.Id, HitKind.Peer));
+    }
+
+    /// <summary>Карточка туннеля: имя, интерфейс, подсеть.</summary>
+    private void DrawTunnelCard(DrawingContext dc, TunnelCardModel tunnel, Rect rect)
+    {
+        var hovered = _hovered == tunnel.Id;
+        var selected = SelectedTunnelId == tunnel.Id;
+        var status = HealthBrush(tunnel.Health);
+
+        // пунктирная рамка — туннель это транспорт, а не узел
+        var pen = new Pen(selected ? MapBrush("AccentBrush") : tunnel.Enabled ? status : DimBrush,
+            selected ? 2.4 : hovered ? 1.8 : 1.2)
+        {
+            DashStyle = new DashStyle(new double[] { 5, 3 }, 0)
+        };
+
+        dc.DrawRoundedRectangle(selected || hovered ? HoverBrush : CardBrushAlt, pen, rect, 9, 9);
+
+        dc.DrawEllipse(tunnel.Enabled ? status : DimBrush, null, new Point(rect.X + 12, rect.Y + rect.Height / 2), 3.5, 3.5);
+
+        Text(dc, tunnel.Name, rect.X + 22, rect.Y + 5, 10.5,
+            tunnel.Enabled ? TextBrush : DimBrush, FontWeights.SemiBold, rect.Width - 30);
+        Text(dc, $"{tunnel.Interface} · {tunnel.Subnet}", rect.X + 22, rect.Y + 21, 9,
+            MutedBrush, FontWeights.Normal, rect.Width - 30);
+        Text(dc, tunnel.Ports, rect.X + 22, rect.Y + 34, 8.5, DimBrush, FontWeights.Normal, rect.Width - 30);
+
+        _hits.Add((rect, tunnel.Id, HitKind.Tunnel));
+    }
     private void DrawHeader(DrawingContext dc, TopologyModel model, double width)
     {
         Text(dc, model.Title, 22, 16, 20, TextBrush, FontWeights.SemiBold);
@@ -175,13 +292,6 @@ public sealed class TopologyMap : FrameworkElement
         var stamp = $"обновлено {model.UpdatedAt:HH:mm:ss}";
         var formatted = MakeText(stamp, 12, MutedBrush);
         dc.DrawText(formatted, new Point(width - 22 - formatted.Width, 20));
-    }
-
-    private void DrawClient(DrawingContext dc, TopologyModel model, Rect rect)
-    {
-        dc.DrawRoundedRectangle(CardBrushAlt, new Pen(EdgeBrush, 1), rect, 12, 12);
-        CenterText(dc, model.ClientLabel, rect, 14, TextBrush, FontWeights.SemiBold, -8);
-        CenterText(dc, "браузер / Telegram", rect, 11, MutedBrush, FontWeights.Normal, 10);
     }
 
     private void DrawInternet(DrawingContext dc, TopologyModel model, Rect rect)
@@ -411,16 +521,17 @@ public sealed class TopologyMap : FrameworkElement
 
         Cursor = Cursors.Hand;
 
-        if (hit.IsNode)
+        ToolTip = hit.Kind switch
         {
-            var node = Model is null ? null : (hit.Id == Model.Entry.Id ? Model.Entry : Model.Exit);
-            ToolTip = node is null ? null : $"{node.Title} · {node.Role}\n{node.Address}\n{node.HealthDetail}";
-        }
-        else
-        {
-            var lane = Model?.Lanes.FirstOrDefault(l => l.ServiceId == hit.Id);
-            ToolTip = lane?.Tooltip;
-        }
+            HitKind.Node => Model is null
+                ? null
+                : (hit.Id == Model.Entry.Id ? Model.Entry : Model.Exit) is { } node
+                    ? $"{node.Title} · {node.Role}\n{node.Address}\n{node.HealthDetail}"
+                    : null,
+            HitKind.Peer => Model?.Peers.FirstOrDefault(p => p.Id == hit.Id)?.Tooltip,
+            HitKind.Tunnel => Model?.Tunnels.FirstOrDefault(t => t.Id == hit.Id)?.Tooltip,
+            _ => Model?.Lanes.FirstOrDefault(l => l.ServiceId == hit.Id)?.Tooltip
+        };
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)
@@ -439,7 +550,29 @@ public sealed class TopologyMap : FrameworkElement
         var hit = _hits.FirstOrDefault(h => h.Rect.Contains(position));
         if (hit.Rect.IsEmpty) return;
 
-        if (hit.IsNode) NodeActivated?.Invoke(this, hit.Id);
-        else ServiceActivated?.Invoke(this, hit.Id);
+        switch (hit.Kind)
+        {
+            case HitKind.Node:
+                NodeActivated?.Invoke(this, hit.Id);
+                break;
+            case HitKind.Peer:
+                PeerActivated?.Invoke(this, hit.Id);
+                break;
+            case HitKind.Tunnel:
+                TunnelActivated?.Invoke(this, hit.Id);
+                break;
+            default:
+                ServiceActivated?.Invoke(this, hit.Id);
+                break;
+        }
     }
+}
+
+/// <summary>Что именно попало под курсор на карте.</summary>
+public enum HitKind
+{
+    Service = 0,
+    Node = 1,
+    Peer = 2,
+    Tunnel = 3
 }

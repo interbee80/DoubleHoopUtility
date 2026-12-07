@@ -13,10 +13,12 @@
 
             <local:HealthToBrushConverter x:Key="HealthBrush"/>
             <local:LogLevelToBrushConverter x:Key="LogBrush"/>
+            <local:BoolToAccentBrushConverter x:Key="BoolToAccentBrush"/>
             <local:StepStatusToBrushConverter x:Key="StepStatusBrush"/>
             <local:StepStatusToThicknessConverter x:Key="StepStatusThickness"/>
             <local:ChipsToTextConverter x:Key="ChipsText"/>
             <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+            <local:NullToVisCollapsedConverter x:Key="NullToVisCollapsed"/>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

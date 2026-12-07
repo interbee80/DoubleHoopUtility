@@ -38,7 +38,13 @@ public sealed class ProjectStore
 
             // добираем дефолты и миграции настроек протоколов
             foreach (var service in project.Services)
+            {
                 ProtocolRegistry.ApplyDefaults(service);
+
+                // миграции внутри протокола: старый одиночный клиент AmneziaWG
+                // превращается в первого пира интерфейса
+                ProtocolRegistry.TryGet(service.ProtocolKey)?.EnsureSecrets(service);
+            }
 
             return project;
         }

@@ -37,10 +37,20 @@ public partial class ShareWindow : Window
     {
         if (ServiceList.SelectedItem is not ServiceViewModel service) return;
 
-        _artifacts = ShareLinks.Build(_viewModel.Project, service.Model);
+        // AmneziaWG: сначала профили устройств (пиров), затем общие артефакты протокола
+        var artifacts = new List<ShareArtifact>();
+
+        foreach (var (peer, peerArtifacts) in ShareLinks.BuildPeers(_viewModel.Project, service.Model))
+            artifacts.AddRange(peerArtifacts);
+
+        artifacts.AddRange(ShareLinks.Build(_viewModel.Project, service.Model));
+
+        _artifacts = artifacts;
         ArtifactList.ItemsSource = _artifacts;
 
-        SubtitleText.Text = $"{service.DisplayName} · {service.PortLine} · {service.HopLine}";
+        var peers = service.Peers.Count;
+        SubtitleText.Text = $"{service.DisplayName} · {service.PortLine} · {service.HopLine}" +
+                            (peers > 0 ? $" · устройств: {peers}" : "");
 
         if (_artifacts.Count > 0) ArtifactList.SelectedIndex = 0;
     }

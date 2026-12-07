@@ -1,3 +1,4 @@
+using DoubleHop.Core.Config;
 using DoubleHop.Core.Models;
 using DoubleHop.Core.Security;
 using DoubleHop.Core.Shell;
@@ -24,12 +25,17 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         Summary = "AmneziaWG с обфускацией (Jc/Jmin/Jmax/S1/S2/H1-H4). UDP-хоп выполняется DNAT на узле A.",
         Fields = new[]
         {
-            new SettingField("server_private_key", "Приватный ключ сервера", SettingFieldKind.Secret, IsGenerated: true),
-            new SettingField("server_public_key", "Публичный ключ сервера", SettingFieldKind.Text, IsGenerated: true),
-            new SettingField("client_private_key", "Приватный ключ клиента", SettingFieldKind.Secret, IsGenerated: true),
-            new SettingField("client_public_key", "Публичный ключ клиента", SettingFieldKind.Text, IsGenerated: true),
-            new SettingField("server_address", "Адрес сервера", SettingFieldKind.Text, "10.66.66.1/24"),
-            new SettingField("client_address", "Адрес клиента", SettingFieldKind.Text, "10.66.66.2/32"),
+            new SettingField("server_private_key", "Приватный ключ сервера", SettingFieldKind.PrivateKey, IsGenerated: true,
+                Hint: "Публичный ключ вычисляется из приватного автоматически"),
+            new SettingField("server_public_key", "Публичный ключ сервера", SettingFieldKind.PublicKey, IsGenerated: true,
+                DerivedFrom: "server_private_key"),
+
+            new SettingField("iface", "Интерфейс", SettingFieldKind.Text, "awg0",
+                Hint: "Имя VPN-интерфейса на узле B. Копии протокола должны иметь своё имя (awg1, awg2…)"),
+            new SettingField("server_address", "Адрес интерфейса на узле A", SettingFieldKind.Text, "10.66.66.1/24",
+                Hint: "Адрес самого узла A в сети устройств: обычно .1/24 (например 10.20.20.1/24). " +
+                      "Устройства получают адреса из этой же сети автоматически"),
+            // адреса устройств задаются у пиров, отдельного «адреса клиента» больше нет
             new SettingField("mtu", "MTU", SettingFieldKind.Number, "1420"),
             new SettingField("dns", "DNS клиента", SettingFieldKind.Text, "1.1.1.1"),
             new SettingField("jc", "Jc (junk packets)", SettingFieldKind.Number, "5"),
@@ -58,19 +64,33 @@ public sealed class AmneziaWgProvider : IProtocolProvider
 
     public void EnsureSecrets(PublishedService service)
     {
+        // --- интерфейс на узле A ---
         if (string.IsNullOrWhiteSpace(service.Setting("server_private_key")))
+            service.Set("server_private_key", WireGuardKeyPair.Generate().PrivateKey);
+
+        // --- пиры: у каждого свои ключи и адрес в подсети интерфейса ---
+        MigrateLegacyClientToPeer(service);
+
+        // У нового сервиса заводим одно устройство, чтобы интерфейс был рабочим.
+        // Метка не даёт создать его повторно: иначе удалённый пользователем пир
+        // тут же возвращался бы на своё место.
+        const string seeded = "peers_seeded";
+
+        if (service.Peers.Count > 0)
         {
-            var server = WireGuardKeyPair.Generate();
-            service.Set("server_private_key", server.PrivateKey);
-            service.Set("server_public_key", server.PublicKey);
+            service.Set(seeded, "1");
+        }
+        else if (service.Setting(seeded) != "1")
+        {
+            service.Peers.Add(new AwgPeer { Name = "устройство 1" });
+            service.Set(seeded, "1");
         }
 
-        if (string.IsNullOrWhiteSpace(service.Setting("client_private_key")))
-        {
-            var client = WireGuardKeyPair.Generate();
-            service.Set("client_private_key", client.PrivateKey);
-            service.Set("client_public_key", client.PublicKey);
-        }
+        NormalizePeers(service);
+
+        // Публичные ключи всегда вычисляются из приватных: руками они не вводятся
+        // и не могут разойтись с приватным.
+        DerivedSettings.Apply(service, Definition);
 
         foreach (var key in new[] { "h1", "h2", "h3", "h4" })
         {
@@ -79,12 +99,107 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         }
     }
 
+    /// <summary>Активные пиры сервиса (для конфигов и профилей).</summary>
+    /// <summary>То же, что ActivePeers, но для вызовов из UI/CLI.</summary>
+    public IReadOnlyList<AwgPeer> ActivePeersList(PublishedService service) => ActivePeers(service);
+
+    public static IReadOnlyList<AwgPeer> ActivePeers(PublishedService service) =>
+        service.Peers.Where(p => p.Enabled && !string.IsNullOrWhiteSpace(p.PublicKey)).ToList();
+
+    /// <summary>
+    /// Старый формат хранил одного клиента в настройках (client_private_key/client_address).
+    /// Переносим его в первый пир, чтобы старые проекты продолжили работать.
+    /// </summary>
+    private static void MigrateLegacyClientToPeer(PublishedService service)
+    {
+        var legacyKey = service.Setting("client_private_key");
+        if (string.IsNullOrWhiteSpace(legacyKey)) return;
+
+        if (service.Peers.Any(p => p.PrivateKey == legacyKey)) return;
+
+        var peer = new AwgPeer
+        {
+            Name = service.Peers.Count == 0 ? "клиент" : $"клиент {service.Peers.Count + 1}",
+            Address = service.Setting("client_address"),
+            PrivateKey = legacyKey
+        };
+
+        peer.SyncPublicKey();
+        service.Peers.Add(peer);
+    }
+
+    /// <summary>Выдаёт пирам ключи и свободные адреса в подсети интерфейса.</summary>
+    /// <summary>
+    /// Приводит адреса пиров в порядок: адрес устройства — это всегда один хост /32
+    /// в сети интерфейса. Маска /24 у пира означала бы «вся подсеть за этим
+    /// устройством» и ломала маршрутизацию между устройствами; занятый адрес
+    /// (в том числе адрес самого интерфейса) тоже перевыдаётся.
+    /// </summary>
+    private static void NormalizePeers(PublishedService service)
+    {
+        var serverSubnet = TunnelMath.Subnet(service.Setting("server_address"));
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var hostBase = serverSubnet.EndsWith("/24", StringComparison.Ordinal)
+            ? serverSubnet[..^4]          // 10.20.20.0/24 → 10.20.20.
+            : "10.20.20.";
+
+        // адрес интерфейса занят им самим
+        var interfaceHost = TunnelMath.Host(service.Setting("server_address"));
+        if (interfaceHost.StartsWith(hostBase, StringComparison.Ordinal))
+            used.Add($"{interfaceHost}/32");
+
+        var nextHost = 2;
+
+        foreach (var peer in service.Peers)
+        {
+            peer.EnsureSecrets();
+
+            var host = TunnelMath.Host(peer.Address);
+            var candidate = string.IsNullOrWhiteSpace(host) ? "" : $"{host}/32";
+
+            // адрес должен быть свободным хостом в сети интерфейса
+            var valid = candidate.Length > 0 &&
+                        !used.Contains(candidate) &&
+                        candidate.StartsWith(hostBase, StringComparison.Ordinal);
+
+            if (!valid)
+            {
+                while (used.Contains($"{hostBase}{nextHost}/32")) nextHost++;
+                candidate = $"{hostBase}{nextHost}/32";
+                nextHost++;
+            }
+
+            peer.Address = candidate;
+            used.Add(candidate);
+        }
+    }
+
+    /// <summary>
+    /// Адрес интерфейса для конфига. Маска /32 не создаёт подсеть, и ядро не знает,
+    /// как доставить пакеты устройствам — поэтому приводим её к /24.
+    /// </summary>
+    public static string InterfaceAddress(ProtocolContext context)
+    {
+        var address = context.S("server_address");
+        if (string.IsNullOrWhiteSpace(address)) return address;
+
+        if (!address.EndsWith("/32", StringComparison.Ordinal)) return address;
+
+        return address[..^3] + "/24";
+    }
+    /// <summary>Имя VPN-интерфейса (настраивается, чтобы копии жили раздельно).</summary>
+    public static string InterfaceName(ProtocolContext context)
+    {
+        var value = context.S("iface");
+        return string.IsNullOrWhiteSpace(value) ? "awg0" : Socks5Provider.SanitizeName(value, "awg0");
+    }
     /// <summary>Секция [Interface] сервера AmneziaWG.</summary>
     public static string BuildServerInterface(ProtocolContext context) => $"""
         [Interface]
         PrivateKey = {context.S("server_private_key")}
-        Address = {context.S("server_address")}
-        ListenPort = {context.TargetPort}
+        Address = {InterfaceAddress(context)}
+        ListenPort = {context.PublicPort}
         MTU = {context.I("mtu", 1420)}
         Jc = {context.I("jc", 5)}
         Jmin = {context.I("jmin", 50)}
@@ -95,13 +210,43 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         H2 = {context.S("h2")}
         H3 = {context.S("h3")}
         H4 = {context.S("h4")}
-        PostUp = iptables -t nat -A POSTROUTING -s {Subnet(context.S("server_address"))} -o {context.Exit.PublicInterface} -j MASQUERADE
-        PostDown = iptables -t nat -D POSTROUTING -s {Subnet(context.S("server_address"))} -o {context.Exit.PublicInterface} -j MASQUERADE
-
-        [Peer]
-        PublicKey = {context.S("client_public_key")}
-        AllowedIPs = {context.S("client_address")}
+        PostUp = {NatUp(context, "A")}
+        PostDown = {NatUp(context, "D")}
+        {PeerSections(context)}
         """;
+
+    /// <summary>
+    /// Секции [Peer]: по одной на каждое устройство. Интерфейс один, пиров — сколько нужно.
+    /// </summary>
+    public static string PeerSections(ProtocolContext context)
+    {
+        var peers = ActivePeers(context.Service);
+
+        if (peers.Count == 0)
+            return "\n# пиры не заданы: добавьте устройство в настройках протокола";
+
+        return string.Concat(peers.Select(peer =>
+            $"\n[Peer]\n# {peer.Name}\nPublicKey = {peer.PublicKey}\nAllowedIPs = {peer.Address}"));
+    }
+
+    /// <summary>
+    /// Правила NAT для awg-quick: серверная подсеть и (если отличается) подсеть клиента.
+    /// Без второго правила клиент из другой подсети уходит в интернет без подмены адреса.
+    /// </summary>
+    private static string NatUp(ProtocolContext context, string action)
+    {
+        var iface = context.Exit.PublicInterface;
+        var rules = TunnelSubnets(context)
+            .Select(net => $"iptables -t nat -{action} POSTROUTING -s {net} -o {iface} -j MASQUERADE")
+            .ToList();
+
+        // Маршрут к подсети клиента нужен, если она отличается от серверной:
+        // иначе ядру некуда отдать ответы для клиента.
+        if (action == "A")
+            rules.AddRange(TunnelSubnets(context).Skip(1).Select(net => $"ip route replace {net} dev %i"));
+
+        return string.Join("; ", rules);
+    }
 
     /// <summary>
     /// S3/S4 (padding cookie- и transport-сообщений) — поддержаны начиная с AmneziaWG 1.5.
@@ -129,8 +274,13 @@ public sealed class AmneziaWgProvider : IProtocolProvider
     {
         var image = string.IsNullOrWhiteSpace(context.S("image")) ? DefaultImage : context.S("image");
         var container = Socks5Provider.SanitizeName(context.S("container"), DefaultContainer);
-        var address = context.S("server_address");
+        var address = InterfaceAddress(context);
         var mtu = context.I("mtu", 1420);
+
+        // Подсети, к которым узлу нужен маршрут через туннель (клиент может быть
+        // в другой сети, чем серверный адрес — тогда без маршрута ответы теряются).
+        var clientSubnets = string.Join(" ", TunnelSubnets(context));
+        var iface = InterfaceName(context);
 
         return $"""
               # ---- AmneziaWG (интерфейс поднимает модуль ядра хоста) ----
@@ -149,9 +299,10 @@ public sealed class AmneziaWgProvider : IProtocolProvider
                   - ./amneziawg:/etc/amnezia/amneziawg:ro
                   - ./amneziawg/awg-entry.sh:/opt/awg-entry.sh:ro
                 environment:
-                  AWG_IFACE: awg0
+                  AWG_IFACE: {iface}
                   AWG_ADDR: {address}
                   AWG_MTU: "{mtu}"
+                  AWG_CLIENT_SUBNETS: "{clientSubnets}"
                 entrypoint: ["/bin/sh", "/opt/awg-entry.sh"]
             """;
     }
@@ -164,9 +315,20 @@ public sealed class AmneziaWgProvider : IProtocolProvider
     {
         var serverConfig = BuildServerInterface(context);
         var wgConfig = StripAwgQuickDirectives(serverConfig);
-        var address = context.S("server_address");
+        var address = InterfaceAddress(context);
         var mtu = context.I("mtu", 1420).ToString();
         var subnet = Subnet(address);
+
+        // Клиент может быть в другой подсети, чем сервер (AllowedIPs задаёт его /32).
+        // Тогда MASQUERADE только по серверной подсети не сработает, и трафик уйдёт
+        // в интернет с внутренним адресом — ответы не вернутся.
+        // Интерфейс подставляем сразу: %EGRESS% заменяется до вставки этого блока,
+        // и плейсхолдер внутри него остался бы литералом.
+        var natEgress = context.Exit.PublicInterface;
+        var natBlock = string.Join("\n            ",
+            TunnelSubnets(context).Skip(1).Select(net =>
+                $"iptables -t nat -C POSTROUTING -s {net} -o {natEgress} -j MASQUERADE 2>/dev/null || \\\n" +
+                $"  iptables -t nat -A POSTROUTING -s {net} -o {natEgress} -j MASQUERADE"));
 
         var script = """
             set -euo pipefail
@@ -211,22 +373,36 @@ public sealed class AmneziaWgProvider : IProtocolProvider
             # конфиги для контейнера
             install -d -m 700 /opt/doublehop/amneziawg
             umask 077
-            printf '%s\n' %SERVER_CONFIG_LINES% > /opt/doublehop/amneziawg/awg0.conf
-            printf '%s\n' %SETCONF_LINES% > /opt/doublehop/amneziawg/awg0.wgconf
-            chmod 600 /opt/doublehop/amneziawg/awg0.conf /opt/doublehop/amneziawg/awg0.wgconf
+            printf '%s\n' %SERVER_CONFIG_LINES% > /opt/doublehop/amneziawg/%IFACE%.conf
+            printf '%s\n' %SETCONF_LINES% > /opt/doublehop/amneziawg/%IFACE%.wgconf
+            chmod 600 /opt/doublehop/amneziawg/%IFACE%.conf /opt/doublehop/amneziawg/%IFACE%.wgconf
             %ENTRY_SCRIPT%
             # артефакт прежних версий: entrypoint лежал в корне каталога
             rm -f /opt/doublehop/awg-entry.sh
 
-            # нативный интерфейс больше не используется
+            # Убираем осиротевшие интерфейсы прежних развёртываний: контейнер удалён,
+            # а интерфейс остался и держит адрес, из-за чего новый не поднимается
+            # («Address in use»). Туннели (dhtun*) и свой интерфейс не трогаем.
+            for IF in $(ls /sys/class/net 2>/dev/null); do
+              case "$IF" in
+                %IFACE%|dhtun*) continue ;;
+              esac
+
+              if ip -d link show "$IF" 2>/dev/null | grep -q amneziawg; then
+                echo ">> убираем осиротевший интерфейс $IF"
+                ip link del "$IF" 2>/dev/null || true
+              fi
+            done
+            # нативный интерфейс больше не используется. Сам интерфейс не удаляем:
+            # им владеет контейнер, и удаление выключило бы работающий туннель.
             systemctl disable --now awg-quick@awg0 >/dev/null 2>&1 || true
-            ip link del awg0 >/dev/null 2>&1 || true
 
             echo 'net.ipv4.ip_forward = 1' > /etc/sysctl.d/99-doublehop-awg.conf
             sysctl -q -w net.ipv4.ip_forward=1
 
             iptables -t nat -C POSTROUTING -s %SUBNET% -o %EGRESS% -j MASQUERADE 2>/dev/null || \
               iptables -t nat -A POSTROUTING -s %SUBNET% -o %EGRESS% -j MASQUERADE
+            %NAT_EXTRA%
 
             # Без clamp MSS крупные TCP-сегменты не влезают в MTU туннеля:
             # соединение устанавливается, но страницы не загружаются.
@@ -236,8 +412,8 @@ public sealed class AmneziaWgProvider : IProtocolProvider
             # ufw по умолчанию запрещает routed: без этих правил туннель «подключается», но не работает
             if command -v ufw >/dev/null 2>&1; then
               ufw allow from %ENTRY_IP% to any port %TARGET_PORT% proto udp >/dev/null 2>&1 || true
-              ufw route allow in on awg0 out on %EGRESS% comment 'doublehop awg forward' >/dev/null 2>&1 || true
-              ufw route allow in on %EGRESS% out on awg0 comment 'doublehop awg return' >/dev/null 2>&1 || true
+              ufw route allow in on %IFACE% out on %EGRESS% comment 'doublehop awg forward' >/dev/null 2>&1 || true
+              ufw route allow in on %EGRESS% out on %IFACE% comment 'doublehop awg return' >/dev/null 2>&1 || true
             fi
 
             echo "OK: узел готов к контейнерному запуску AmneziaWG"
@@ -258,7 +434,9 @@ public sealed class AmneziaWgProvider : IProtocolProvider
             ("%EGRESS%", context.Exit.PublicInterface),
             ("%ADDRESS%", address),
             ("%MTU%", mtu),
-            ("%SUBNET%", subnet));
+            ("%SUBNET%", subnet),
+            ("%NAT_EXTRA%", natBlock),
+            ("%IFACE%", InterfaceName(context)));
     }
 
     private string BuildNativeScript(ProtocolContext context)
@@ -322,8 +500,8 @@ public sealed class AmneziaWgProvider : IProtocolProvider
             # без этих правил клиент подключается, но трафик из туннеля наружу не уходит.
             if command -v ufw >/dev/null 2>&1; then
               ufw allow from %ENTRY_IP% to any port %TARGET_PORT% proto udp >/dev/null 2>&1 || true
-              ufw route allow in on awg0 out on %EGRESS% comment 'doublehop awg forward' >/dev/null 2>&1 || true
-              ufw route allow in on %EGRESS% out on awg0 comment 'doublehop awg return' >/dev/null 2>&1 || true
+              ufw route allow in on %IFACE% out on %EGRESS% comment 'doublehop awg forward' >/dev/null 2>&1 || true
+              ufw route allow in on %EGRESS% out on %IFACE% comment 'doublehop awg return' >/dev/null 2>&1 || true
             fi
 
             sleep 1
@@ -337,12 +515,18 @@ public sealed class AmneziaWgProvider : IProtocolProvider
 
         script = script.Replace("%SERVER_CONFIG_LINES%", printfPayload, StringComparison.Ordinal);
 
+        // Нативный режим тоже уважает имя интерфейса: копии протокола живут на awg1, awg2…
+        var nativeIface = InterfaceName(context);
+        if (!nativeIface.Equals("awg0", StringComparison.Ordinal))
+            script = script.Replace("awg0", nativeIface);
+
         // ${ID:-} и ${PRETTY_NAME:-} должны остаться shell-переменными — они не входят в набор токенов.
         return ShellText.Fill(script,
             ("%EXIT_NAME%", context.Exit.Name),
             ("%ENTRY_IP%", context.Entry.PublicAddress),
             ("%TARGET_PORT%", context.TargetPort.ToString()),
-            ("%EGRESS%", context.Exit.PublicInterface));
+            ("%EGRESS%", context.Exit.PublicInterface),
+            ("%IFACE%", nativeIface));
     }
 
     /// <summary>Точка входа контейнера: создаёт интерфейс через модуль ядра хоста.</summary>
@@ -359,6 +543,13 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         [ -n "${AWG_ADDR:-}" ] && ip addr add "$AWG_ADDR" dev "$IFACE"
         [ -n "${AWG_MTU:-}" ] && ip link set mtu "$AWG_MTU" dev "$IFACE"
         ip link set "$IFACE" up
+
+        # Маршрут к подсети клиента: она может не совпадать с подсетью серверного адреса,
+        # и тогда ответы для клиента ядру некуда отдать — пакеты молча теряются.
+        for net in ${AWG_CLIENT_SUBNETS:-}; do
+          ip route replace "$net" dev "$IFACE" && echo ">> маршрут $net через ${IFACE}"
+        done
+
         echo ">> OK: ${IFACE} поднят"
         exec tail -f /dev/null
         """;
@@ -377,11 +568,15 @@ public sealed class AmneziaWgProvider : IProtocolProvider
             .Where(l => l.Length > 0)
             .Select(ShellText.Quote));
 
-    public string BuildClientProfile(ProtocolContext context) => $"""
-        # AmneziaWG через double hop: клиент -> {context.EntryHost}:{context.PublicPort} (A, DNAT) -> {context.Exit.Name}:{context.TargetPort}
+    public string BuildClientProfile(ProtocolContext context) =>
+        BuildClientProfile(context, ActivePeers(context.Service).FirstOrDefault());
+
+    /// <summary>Профиль конкретного пира: у каждого своя пара ключей и адрес.</summary>
+    public string BuildClientProfile(ProtocolContext context, AwgPeer? peer) => $"""
+        # AmneziaWG через double hop: {peer?.Name ?? "клиент"} -> {context.EntryHost}:{context.PublicPort} -> {context.Exit.Name}
         [Interface]
-        PrivateKey = {context.S("client_private_key")}
-        Address = {context.S("client_address")}
+        PrivateKey = {peer?.PrivateKey ?? context.S("client_private_key")}
+        Address = {peer?.Address ?? context.S("client_address")}
         DNS = {context.S("dns")}
         MTU = {context.I("mtu", 1420)}
         Jc = {context.I("jc", 5)}
@@ -402,15 +597,17 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         """;
 
     public string BuildVerificationCommand(ProtocolContext context) => context.B("docker", false)
-        ? $"docker inspect -f '{{{{.State.Status}}}}' {Socks5Provider.SanitizeName(context.S("container"), DefaultContainer)} 2>/dev/null; awg show awg0 2>/dev/null | head -n 8"
-        : "systemctl is-active awg-quick@awg0; awg show awg0 | head -n 12";
+        ? $"docker inspect -f '{{{{.State.Status}}}}' {Socks5Provider.SanitizeName(context.S("container"), DefaultContainer)} 2>/dev/null; awg show {InterfaceName(context)} 2>/dev/null | grep -cE '^peer:'; awg show {InterfaceName(context)} 2>/dev/null | head -n 6"
+        : $"systemctl is-active awg-quick@{InterfaceName(context)}; awg show {InterfaceName(context)} | head -n 12";
 
     public IReadOnlyList<string> Characteristics(ProtocolContext context) => new[]
     {
         "транспорт: UDP",
         $"публичный порт A: {context.PublicPort} (DNAT)",
         $"порт сервиса B: {context.TargetPort}",
-        $"адрес клиента: {context.S("client_address")}",
+        PeersCharacteristic(context),
+        TunnelCharacteristic(context),
+        SubnetCharacteristic(context),
         $"обфускация: Jc={context.I("jc", 5)} S1={context.I("s1", 30)} S2={context.I("s2", 50)}",
         PaddingCharacteristic(context),
         $"MTU: {context.I("mtu", 1420)}",
@@ -418,6 +615,48 @@ public sealed class AmneziaWgProvider : IProtocolProvider
             ? $"режим: Docker ({Socks5Provider.SanitizeName(context.S("container"), DefaultContainer)})"
             : "режим: нативно (awg-quick@awg0 + systemd)"
     };
+
+    /// <summary>
+    /// Предупреждение, если клиент оказался в другой подсети, чем сервер:
+    /// это допустимо, но MASQUERADE должен покрывать обе (иначе «подключается, но не в сети»).
+    /// </summary>
+    public static string SubnetCharacteristic(ProtocolContext context)
+    {
+        var server = Subnet(context.S("server_address"));
+        var client = Subnet(context.S("client_address"));
+
+        return server == client
+            ? $"подсеть туннеля: {server}"
+            : $"подсеть туннеля: {server}, клиент в другой подсети ({client}) — NAT включён для обеих";
+    }
+
+    /// <summary>
+    /// Подсети, для которых нужен MASQUERADE: серверная и (если отличается) клиентская.
+    /// Клиент может быть в другой подсети — тогда без второй подсети его трафик уходит
+    /// в интернет с внутренним адресом и ответы не возвращаются.
+    /// </summary>
+    public static IReadOnlyList<string> TunnelSubnets(ProtocolContext context)
+    {
+        var subnets = new List<string> { Subnet(context.S("server_address")) };
+
+        // каждый пир может быть в своей подсети — NAT и маршруты нужны для всех
+        foreach (var peer in ActivePeers(context.Service))
+        {
+            var net = TunnelMath.Subnet(peer.Address);
+            if (!string.IsNullOrWhiteSpace(net) && !subnets.Contains(net, StringComparer.Ordinal))
+                subnets.Add(net);
+        }
+
+        // совместимость со старыми проектами, где клиент лежал в настройках
+        var legacy = context.S("client_address");
+        if (!string.IsNullOrWhiteSpace(legacy))
+        {
+            var net = Subnet(legacy);
+            if (!subnets.Contains(net, StringComparer.Ordinal)) subnets.Add(net);
+        }
+
+        return subnets;
+    }
 
     /// <summary>Строка о S3/S4 для панели характеристик.</summary>
     private static string PaddingCharacteristic(ProtocolContext context)
@@ -436,6 +675,34 @@ public sealed class AmneziaWgProvider : IProtocolProvider
         return $"padding cookie/transport: {string.Join(" ", values)}{warning}";
     }
 
+    /// <summary>
+    /// Через какой туннель уходит трафик протокола: A → туннель → B.
+    /// </summary>
+    private static string TunnelCharacteristic(ProtocolContext context)
+    {
+        var tunnels = TunnelBuilder.TunnelsOf(context.Project, context.Service);
+
+        if (tunnels.Count == 0)
+            return "туннель A ↔ B: не задан — трафик идёт напрямую на узел B";
+
+        var list = string.Join(", ", tunnels.Select(t =>
+            $"«{t.Name}» ({TunnelBuilder.InterfaceOf(t)} → {TunnelMath.Host(t.PeerB.Address)})"));
+
+        return $"туннель A ↔ B: {list}";
+    }
+    /// <summary>Строка о пирах для панели характеристик.</summary>
+    private static string PeersCharacteristic(ProtocolContext context)
+    {
+        var peers = ActivePeers(context.Service);
+
+        if (peers.Count == 0)
+            return "устройства: не заданы";
+
+        var addresses = peers.Select(p => p.Address).ToList();
+        var range = addresses.Count == 1 ? addresses[0] : $"{addresses.First()} … {addresses.Last()}";
+
+        return $"устройства ({peers.Count}): {range}";
+    }
     private static string Subnet(string address)
     {
         var slash = address.IndexOf('/');

@@ -24,11 +24,20 @@ public sealed class PublishedService
 
     public bool Enabled { get; set; } = true;
 
+    /// <summary>Через какой туннель A ↔ B идёт протокол (пусто — первый туннель).</summary>
+    public Guid? TunnelId { get; set; }
+
     /// <summary>Пользовательская метка (необязательно).</summary>
     public string Label { get; set; } = "";
 
     /// <summary>Протокол-специфичные настройки (секреты, ключи, параметры обфускации).</summary>
     public Dictionary<string, string> Settings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Пиры интерфейса AmneziaWG (только для этого протокола): каждое устройство
+    /// со своим адресом и ключами. Интерфейс один, пиров — сколько нужно.
+    /// </summary>
+    public List<AwgPeer> Peers { get; set; } = new();
 
     [JsonIgnore]
     public string DisplayName => string.IsNullOrWhiteSpace(Label) ? ProtocolKey : Label;

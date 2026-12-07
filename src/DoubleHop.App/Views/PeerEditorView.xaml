@@ -1,0 +1,59 @@
+<UserControl x:Class="DoubleHop.App.Views.PeerEditorView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,6,0">
+
+            <TextBlock Text="ПИР (УСТРОЙСТВО)" Style="{StaticResource SectionTitle}" Margin="0,0,0,6"/>
+
+            <TextBlock Text="Имя устройства" Style="{StaticResource Caption}"/>
+            <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"/>
+
+            <CheckBox Content="устройство включено" IsChecked="{Binding Enabled, Mode=TwoWay}"/>
+
+            <TextBlock Text="Адрес в туннеле" Style="{StaticResource Caption}"/>
+            <TextBox Text="{Binding Address, UpdateSourceTrigger=PropertyChanged}"/>
+
+            <TextBlock Text="Приватный ключ устройства" Style="{StaticResource Caption}"/>
+            <DockPanel>
+                <Button Content="Сгенерировать" DockPanel.Dock="Right" Padding="8,2" FontSize="10.5"
+                        Margin="6,0,0,6" VerticalAlignment="Bottom"
+                        Command="{Binding GenerateKeyCommand}" IsEnabled="{Binding CanGenerateKey}"
+                        ToolTip="Новый приватный ключ. Публичный пересчитается автоматически."/>
+                <TextBox Text="{Binding PrivateKey, UpdateSourceTrigger=PropertyChanged}"
+                         FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"/>
+            </DockPanel>
+
+            <TextBlock Text="Публичный ключ (только чтение)" Style="{StaticResource Caption}"/>
+            <DockPanel>
+                <Button Content="Копировать" DockPanel.Dock="Right" Padding="8,2" FontSize="10.5"
+                        Margin="6,0,0,6" VerticalAlignment="Bottom" Click="OnCopyPublicKeyClick"
+                        Tag="{Binding PublicKey}"/>
+                <TextBox Text="{Binding PublicKey, Mode=OneWay}" IsReadOnly="True"
+                         Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource TextMutedBrush}"
+                         FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"
+                         ToolTip="Вычисляется из приватного ключа и не редактируется"/>
+            </DockPanel>
+
+            <Separator/>
+
+            <TextBlock Text="Профиль и QR" Style="{StaticResource SectionTitle}"/>
+            <TextBlock TextWrapping="Wrap" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,8"
+                       Text="Профиль этого устройства собирается из интерфейса протокола и его ключей. Откройте окно ссылок, чтобы скопировать конфиг или показать QR."/>
+
+            <StackPanel Orientation="Horizontal">
+                <Button Content="Показать профиль и QR" Click="OnShareClick" Margin="0,0,6,0"/>
+                <Button Content="Открепить устройство" Click="OnRemoveClick"
+                        Style="{StaticResource GhostButton}"
+                        ToolTip="Убрать пир из интерфейса: его ключ перестанет работать"/>
+            </StackPanel>
+
+            <Separator/>
+
+            <TextBlock Text="ИНТЕРФЕЙС" Style="{StaticResource SectionTitle}"/>
+            <TextBlock Text="{Binding Service.DisplayName}" FontSize="11.5"/>
+            <TextBlock Text="{Binding Service.PortLine}" FontSize="10.5"
+                       Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

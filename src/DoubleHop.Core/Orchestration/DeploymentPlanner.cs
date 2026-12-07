@@ -1,6 +1,7 @@
 using DoubleHop.Core.Config;
 using DoubleHop.Core.Models;
 using DoubleHop.Core.Protocols;
+using DoubleHop.Core.Protocols.Providers;
 using DoubleHop.Core.Shell;
 
 namespace DoubleHop.Core.Orchestration;
@@ -44,6 +45,15 @@ public static class DeploymentPlanner
             return plan;
         }
 
+        // Конфликты портов и адресов ловим до развёртывания: иначе протоколы
+        // мешают друг другу, а туннель «подключается, но не работает».
+        foreach (var message in ProjectValidator.Validate(project)
+                     .Select(i => $"[{i.Severity}] {i.Title}: {i.Detail}")
+                     .Distinct(StringComparer.Ordinal))
+        {
+            plan.Warnings.Add(message);
+        }
+
         if (string.IsNullOrWhiteSpace(entry.PublicAddress))
             plan.Warnings.Add($"У узла {entry.Name} не задан публичный адрес.");
 
@@ -85,9 +95,39 @@ public static class DeploymentPlanner
                 BuildEntryPreflightScript(entry),
                 Notes: "Docker (если нет), ip_forward, каталог /opt/doublehop"));
 
-            if (tcp.Count > 0 || udp.Count > 0)
+            // Туннели A <-> B: на входном узле это клиентская сторона.
+            // Шаг на каждый туннель — их может быть несколько.
+            foreach (var tunnel in project.Tunnels.Where(t => t.Enabled))
             {
-                var parts = new List<string>();
+                plan.Steps.Add(new DeploymentStep(
+                    $"Узел A: туннель «{tunnel.Name}» (подготовка)",
+                    entry.Name,
+                    entry.Id,
+                    TunnelBuilder.PrepareScript(project, tunnel, isEntrySide: true),
+                    Notes: $"{TunnelBuilder.InterfaceOf(tunnel)}, {TunnelBuilder.DirectoryOf(tunnel)}, порт {tunnel.ListenPort}"));
+            }
+
+            // Клиентский AmneziaWG поднимается на A и уводит трафик в туннель
+            foreach (var service in dockerServices.Where(s => s.ProtocolKey == "amneziawg"))
+            {
+                var provider = ProtocolRegistry.Get(service.ProtocolKey);
+                var context = ProtocolRegistry.CreateContext(project, service);
+                var prep = provider.BuildHostPreparationScript(context);
+
+                if (prep is null) continue;
+
+                plan.Steps.Add(new DeploymentStep(
+                    $"Узел A: {provider.Definition.DisplayName} — подготовка хоста",
+                    entry.Name,
+                    entry.Id,
+                    prep,
+                    Notes: $"модуль ядра и конфиги в {ComposeBuilder.AmneziaWgDirectory}"));
+            }
+
+            if (tcp.Count > 0 || udp.Count > 0 || dockerServices.Any(s => s.ProtocolKey == "amneziawg"))
+            {
+                var parts = new List<string>(project.Tunnels.Where(t => t.Enabled).Select(t => $"туннель «{t.Name}»"));
+                if (dockerServices.Any(s => s.ProtocolKey == "amneziawg")) parts.Add("AmneziaWG");
                 if (tcp.Count > 0) parts.Add($"HAProxy ({tcp.Count} TCP)");
                 if (udp.Count > 0) parts.Add($"nftables-хоп ({udp.Count} UDP)");
 
@@ -96,8 +136,15 @@ public static class DeploymentPlanner
                     entry.Name,
                     entry.Id,
                     BuildEntryComposeScript(project, entry),
-                    Notes: $"{ComposeBuilder.ComposePath}, {ComposeBuilder.NftDirectory}, {ComposeBuilder.HaproxyDirectory}"));
+                    Notes: $"{ComposeBuilder.ComposePath}, /opt/doublehop/tunnel-*, {ComposeBuilder.HaproxyDirectory}"));
             }
+
+            plan.Steps.Add(new DeploymentStep(
+                "Узел A: фаервол и маршрутизация в туннель",
+                entry.Name,
+                entry.Id,
+                BuildEntryFirewallScript(project, entry),
+                Notes: "публичные порты протоколов + NAT в туннель A ↔ B"));
         }
 
         if (includeExit)
@@ -109,8 +156,19 @@ public static class DeploymentPlanner
                 BuildExitPreflightScript(exit),
                 Notes: "Docker, каталог /opt/doublehop"));
 
-            // AmneziaWG: модуль ядра и конфиги готовятся на хосте, контейнер поднимает compose
-            foreach (var service in dockerServices)
+            // Туннель A <-> B: на выходном узле это серверная сторона
+            foreach (var tunnel in project.Tunnels.Where(t => t.Enabled))
+            {
+                plan.Steps.Add(new DeploymentStep(
+                    $"Узел B: туннель «{tunnel.Name}» (подготовка)",
+                    exit.Name,
+                    exit.Id,
+                    TunnelBuilder.PrepareScript(project, tunnel, isEntrySide: false),
+                    Notes: $"{TunnelBuilder.InterfaceOf(tunnel)}, {TunnelBuilder.DirectoryOf(tunnel)}, порт {tunnel.ListenPort}"));
+            }
+
+            // Модуль ядра нужен для интерфейса туннеля и клиентского AWG
+            foreach (var service in dockerServices.Where(s => s.ProtocolKey != "amneziawg"))
             {
                 var provider = ProtocolRegistry.Get(service.ProtocolKey);
                 var context = ProtocolRegistry.CreateContext(project, service);
@@ -126,10 +184,13 @@ public static class DeploymentPlanner
                     Notes: $"модуль ядра и конфиги в {ComposeBuilder.AmneziaWgDirectory}"));
             }
 
-            if (dockerServices.Count > 0)
+            if (dockerServices.Count > 0 || project.Tunnel.Enabled)
             {
+                var names = new List<string> { "туннель" };
+                names.AddRange(dockerServices.Where(s => s.ProtocolKey != "amneziawg").Select(s => s.ProtocolKey));
+
                 plan.Steps.Add(new DeploymentStep(
-                    $"Узел B: docker compose ({string.Join(", ", dockerServices.Select(s => s.ProtocolKey))})",
+                    $"Узел B: docker compose ({string.Join(", ", names)})",
                     exit.Name,
                     exit.Id,
                     BuildExitComposeScript(project, exit),
@@ -151,11 +212,11 @@ public static class DeploymentPlanner
             }
 
             plan.Steps.Add(new DeploymentStep(
-                "Узел B: фаервол (только узел A)",
+                "Узел B: фаервол (только туннель)",
                 exit.Name,
                 exit.Id,
                 BuildExitFirewallScript(project, exit),
-                Notes: "ufw: SSH + порты сервисов только с IP узла A, форвардинг для awg0"));
+                Notes: "ufw: SSH, порты туннелей только с узла A, сервисы только внутри туннеля"));
         }
 
         return plan;
@@ -274,6 +335,19 @@ public static class DeploymentPlanner
         script.AppendLine("docker compose pull -q 2>/dev/null || true");
         script.AppendLine("docker compose up -d --build --remove-orphans");
 
+        // Подготовка хоста удаляет интерфейсы (awg0 и dhtun), а compose не трогает уже
+        // запущенный контейнер — без пересоздания интерфейсы остались бы удалёнными.
+        var recreate = new List<string>();
+        // у каждого туннеля свой сервис: tunnel-dhtun, tunnel-dhtun2…
+        foreach (var tunnel in project.Tunnels.Where(t => t.Enabled))
+            recreate.Add($"tunnel-{TunnelBuilder.InterfaceOf(tunnel)}");
+        if (project.Services.Any(s => s.Enabled && s.ProtocolKey == "amneziawg")) recreate.Add("amneziawg");
+        // конфиг haproxy подключается bind-mount'ом: compose не замечает его изменения
+        if (tcp.Count > 0) recreate.Add("haproxy");
+
+        if (recreate.Count > 0)
+            script.AppendLine($"docker compose up -d --force-recreate --no-deps {string.Join(" ", recreate)}");
+
         if (udp.Count > 0)
         {
             // compose может не тронуть уже запущенный контейнер, а правила нужно применить
@@ -337,7 +411,13 @@ public static class DeploymentPlanner
     {
         var compose = ComposeBuilder.BuildExitCompose(project);
         var env = ComposeBuilder.BuildExitEnv(project);
-        var services = ComposeBuilder.DockerServices(project);
+
+        // На узле B живут только протоколы выхода: клиентский AmneziaWG поднимается на A,
+        // и проверять его контейнер здесь нельзя.
+        var services = ComposeBuilder.DockerServices(project)
+            .Where(s => s.ProtocolKey != "amneziawg")
+            .ToList();
+
         var containers = services.Select(ComposeBuilder.ContainerName).ToList();
 
         var cleanup = string.Join("\n", containers.Select(c =>
@@ -368,6 +448,12 @@ public static class DeploymentPlanner
         script.AppendLine($"cd {ComposeBuilder.Directory}");
         script.AppendLine("docker compose pull -q 2>/dev/null || true");
         script.AppendLine("docker compose up -d --remove-orphans");
+
+        // подготовка туннеля удаляет интерфейс — контейнер пересоздаём, чтобы он его поднял
+        if (project.Tunnels.Any(t => t.Enabled))
+            foreach (var tunnel in project.Tunnels.Where(t => t.Enabled))
+                script.AppendLine($"docker compose up -d --force-recreate --no-deps tunnel-{TunnelBuilder.InterfaceOf(tunnel)}");
+
         script.AppendLine("sleep 4");
         script.AppendLine("docker compose ps");
         script.AppendLine(checks.ToString().TrimEnd());
@@ -380,31 +466,121 @@ public static class DeploymentPlanner
     /// Фаервол на выходном узле: B не должен быть доступен из интернета напрямую,
     /// исключение — SSH и порты сервисов с IP-адреса узла A, плюс форвардинг для awg0.
     /// </summary>
+    /// <summary>
+    /// Фаервол узла A: открыть публичные порты протоколов и увести их трафик в туннель A ↔ B.
+    /// </summary>
+    private static string BuildEntryFirewallScript(VpnProject project, VpsNode entry)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("set -euo pipefail");
+        sb.AppendLine("export DEBIAN_FRONTEND=noninteractive");
+        sb.AppendLine();
+        sb.AppendLine("if ! command -v ufw >/dev/null 2>&1; then");
+        sb.AppendLine("  apt-get update -y >/dev/null");
+        sb.AppendLine("  apt-get install -y ufw");
+        sb.AppendLine("fi");
+        sb.AppendLine();
+        sb.AppendLine("# --- фаервол узла A: публичные порты протоколов (клиент подключается сюда) ---");
+
+        foreach (var service in project.Services.Where(s => s.Enabled && s.EntryNodeId == entry.Id))
+        {
+            var proto = ProtocolRegistry.TryGet(service.ProtocolKey)?.Definition.Transport == ProtocolTransport.Udp
+                ? "udp"
+                : "tcp";
+
+            sb.AppendLine($"ufw allow {service.PublicPort}/{proto} " +
+                          $"comment 'doublehop {service.ProtocolKey}' >/dev/null 2>&1 || true");
+        }
+
+        sb.AppendLine("ufw allow 22/tcp comment 'doublehop ssh' >/dev/null 2>&1 || true");
+        sb.AppendLine("ufw default deny incoming >/dev/null");
+        sb.AppendLine("ufw default allow outgoing >/dev/null");
+        sb.AppendLine("ufw --force enable >/dev/null");
+        sb.AppendLine("ufw status verbose");
+        sb.AppendLine();
+        sb.AppendLine("# --- маршрутизация трафика протоколов в туннель A <-> B ---");
+
+        if (project.Tunnels.Any(t => t.Enabled))
+            sb.AppendLine(TunnelBuilder.EntryHostRules(project, entry));
+
+        sb.AppendLine();
+        sb.AppendLine("echo 'OK: узел A готов, трафик протоколов уходит в туннель'");
+        return sb.ToString();
+    }
     private static string BuildExitFirewallScript(VpnProject project, VpsNode exit)
     {
         var entryIp = project.Entry?.PublicAddress ?? "";
         var hasEntry = !string.IsNullOrWhiteSpace(entryIp);
+        var egress = exit.PublicInterface;
+
+        // NAT для туннеля: подсети сервера И клиента (они могут различаться).
+        // Шаг фаервола выполняется последним, поэтому он же чинит уже развёрнутые узлы,
+        // где правило было только для серверной подсети — иначе «подключается, но не в сети».
+        var natRules = new System.Text.StringBuilder();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var service in project.Services.Where(s => s.Enabled && s.ProtocolKey == "amneziawg"))
+        {
+            var context = ProtocolRegistry.CreateContext(project, service);
+            var subnets = AmneziaWgProvider.TunnelSubnets(context);
+            var iface = AmneziaWgProvider.InterfaceName(context);
+
+            // маршрут к подсети клиента (может отличаться от серверной — иначе ответы теряются)
+            foreach (var net in subnets.Skip(1))
+            {
+                if (!seen.Add($"route:{iface}:{net}")) continue;
+                natRules.AppendLine($"  ip route replace {net} dev {iface} 2>/dev/null || true");
+            }
+
+            foreach (var net in subnets)
+            {
+                // два протокола с одной подсетью не должны плодить одинаковые правила
+                if (!seen.Add($"nat:{net}")) continue;
+
+                natRules.AppendLine(
+                    $"  iptables -t nat -C POSTROUTING -s {net} -o {egress} -j MASQUERADE 2>/dev/null || \\");
+                natRules.AppendLine(
+                    $"    iptables -t nat -A POSTROUTING -s {net} -o {egress} -j MASQUERADE");
+            }
+        }
+
+        var interfaces = project.Services
+            .Where(s => s.Enabled && s.ProtocolKey == "amneziawg")
+            .Select(s => AmneziaWgProvider.InterfaceName(ProtocolRegistry.CreateContext(project, s)))
+            .ToList();
+
+        foreach (var tunnel in project.Tunnels.Where(t => t.Enabled))
+            interfaces.Insert(0, TunnelBuilder.InterfaceOf(tunnel));
+
+        var awgInterfaces = string.Join(" ", interfaces.Distinct(StringComparer.Ordinal));
+
+        var hasAwg = awgInterfaces.Length > 0;
+
+        // в bash нужно true/false, а bool.ToString() даёт True/False —
+        // из-за этого блок с NAT молча не выполнялся
+        var hasAwgShell = hasAwg ? "true" : "false";
 
         var rules = new System.Text.StringBuilder();
         rules.AppendLine("ufw allow 22/tcp comment 'doublehop ssh' >/dev/null 2>&1 || true");
 
-        foreach (var service in project.Services.Where(s => s.Enabled))
+        // Порт туннеля открыт только для узла A
+        if (project.Tunnels.Any(t => t.Enabled) && hasEntry)
+        {
+            rules.AppendLine(
+                $"ufw allow from {entryIp} to any port {project.Tunnel.ListenPort} proto udp " +
+                "comment 'doublehop tunnel' >/dev/null 2>&1 || true");
+        }
+
+        // Сервисы на B принимаются только из туннеля — наружу они не смотрят
+        foreach (var service in project.Services
+                     .Where(s => s.Enabled && s.ProtocolKey != "amneziawg" && s.ExitNodeId == exit.Id))
         {
             var provider = ProtocolRegistry.TryGet(service.ProtocolKey);
             var proto = provider?.Definition.Transport == ProtocolTransport.Udp ? "udp" : "tcp";
 
-            if (hasEntry)
-            {
-                rules.AppendLine(
-                    $"ufw allow from {entryIp} to any port {service.TargetPort} proto {proto} " +
-                    $"comment 'doublehop {service.ProtocolKey}' >/dev/null 2>&1 || true");
-            }
-            else
-            {
-                rules.AppendLine(
-                    $"ufw allow {service.TargetPort}/{proto} comment 'doublehop {service.ProtocolKey}' " +
-                    ">/dev/null 2>&1 || true");
-            }
+            rules.AppendLine(
+                $"ufw allow in on {AmneziaWgProvider.InterfaceName(ProtocolRegistry.CreateContext(project, service))} to any port {service.TargetPort} proto {proto} " +
+                $"comment 'doublehop {service.ProtocolKey} via tunnel' >/dev/null 2>&1 || true");
         }
 
         return $"""
@@ -425,11 +601,17 @@ public static class DeploymentPlanner
             ufw --force enable
             ufw status verbose
 
-            # VPN-интерфейс должен форвардиться в интернет: ufw по умолчанию
+            # VPN-интерфейсы должны форвардиться в интернет: ufw по умолчанию
             # запрещает routed (DEFAULT_FORWARD_POLICY=DROP), и туннель «подключается», но не работает.
-            if [ -d /sys/class/net/awg0 ]; then
-              ufw route allow in on awg0 out on eth0 comment 'doublehop awg forward' >/dev/null 2>&1 || true
-              ufw route allow in on eth0 out on awg0 comment 'doublehop awg return' >/dev/null 2>&1 || true
+            for IFACE in {awgInterfaces}; do
+              [ -d "/sys/class/net/$IFACE" ] || continue
+              ufw route allow in on "$IFACE" out on eth0 comment 'doublehop tunnel forward' >/dev/null 2>&1 || true
+              ufw route allow in on eth0 out on "$IFACE" comment 'doublehop tunnel return' >/dev/null 2>&1 || true
+            done
+
+            if {hasAwgShell}; then
+              {TunnelBuilder.ExitHostRules(project, exit)}
+              {natRules.ToString().TrimEnd()}
 
               # Крупные TCP-сегменты из интернета не влезают в MTU туннеля —
               # без clamp MSS страницы не открываются, хотя пинг и handshake проходят.

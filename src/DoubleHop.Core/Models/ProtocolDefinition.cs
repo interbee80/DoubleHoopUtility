@@ -8,7 +8,14 @@ public sealed record SettingField(
     string DefaultValue = "",
     bool IsGenerated = false,
     string Hint = "",
-    IReadOnlyList<string>? Choices = null);
+    IReadOnlyList<string>? Choices = null,
+    string? DerivedFrom = null)
+{
+    /// <summary>Поле вычисляется из другого (публичный ключ из приватного) — руками не правится.</summary>
+    public bool IsDerived => !string.IsNullOrWhiteSpace(DerivedFrom);
+
+    public bool IsReadOnly => Kind == SettingFieldKind.PublicKey;
+}
 
 /// <summary>Статическое описание протокола в каталоге.</summary>
 public sealed record ProtocolDefinition
@@ -54,8 +61,18 @@ public sealed class ProtocolContext
     /// <summary>Адрес, куда подключается клиент.</summary>
     public string EntryHost => Entry.PublicAddress;
 
-    /// <summary>Адрес B, куда узел A пересылает трафик.</summary>
-    public string ExitHost => Exit.HopAddress;
+    /// <summary>
+    /// Адрес B, куда узел A пересылает трафик. При включённом туннеле A↔B это адрес
+    /// стороны B внутри туннеля, иначе — публичный адрес узла B.
+    /// </summary>
+    public string ExitHost =>
+        Tunnel is { Enabled: true } tunnel
+            ? DoubleHop.Core.Protocols.Providers.TunnelMath.Host(tunnel.PeerB.Address)
+            : Exit.HopAddress;
+
+    /// <summary>Туннель, через который идёт этот протокол.</summary>
+    public TunnelConfig? Tunnel =>
+        Project.FindTunnel(Service.TunnelId) is { } tunnel && tunnel.Enabled ? tunnel : null;
 
     public int PublicPort => Service.PublicPort;
 

@@ -29,6 +29,13 @@ public partial class DeploymentWindow : Window
         _rows = _plan.Steps.Select((step, i) => new StepRowViewModel(step, i + 1)).ToList();
         StepList.ItemsSource = _rows;
 
+        // Замечания к схеме — на виду до запуска: конфликт портов ломает развёртывание
+        if (_plan.Warnings.Count > 0)
+        {
+            WarningsList.ItemsSource = _plan.Warnings;
+            WarningsPanel.Visibility = Visibility.Visible;
+        }
+
         foreach (var warning in _plan.Warnings)
             Append($"[!] {warning}");
 

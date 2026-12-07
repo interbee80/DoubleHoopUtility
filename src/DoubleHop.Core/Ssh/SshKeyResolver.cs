@@ -6,12 +6,16 @@ namespace DoubleHop.Core.Ssh;
 /// Поиск приватного ключа узла. Ключ мог быть создан в другом каталоге данных
 /// (например, CLI и GUI живут в разных папках), поэтому при отсутствии файла
 /// по сохранённому пути пробуем стандартный каталог приложения.
+///
+/// ВАЖНО: по умолчанию метод ничего не меняет в узле — только сообщает,
+/// какой ключ доступен. Иначе «найденный» ключ незаметно навязывается узлу,
+/// который настроен на вход по паролю.
 /// </summary>
 public static class SshKeyResolver
 {
     public const string DefaultKeyName = "id_doublehop_ed25519";
 
-    public static string? Resolve(VpsNode node, bool updateNode = true)
+    public static string? Resolve(VpsNode node, bool updateNode = false)
     {
         var configured = node.Ssh.PrivateKeyPath;
         if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
@@ -24,5 +28,5 @@ public static class SshKeyResolver
         return fallback;
     }
 
-    public static bool HasKey(VpsNode node) => Resolve(node, updateNode: false) is not null;
+    public static bool HasKey(VpsNode node) => Resolve(node) is not null;
 }

@@ -75,7 +75,95 @@ internal static class Program
         Check("акцент MTProto (синий) присутствует", stats.HasBlue, "");
         Check("акцент SOCKS5 (сиреневый) присутствует", stats.HasPurple, "");
         Check("есть светлый текст", stats.HasLightText, "");
+        Check("карта: модель содержит пиров и туннели",
+            model.Peers.Count > 0 && model.Tunnels.Count > 0,
+            $"пиров {model.Peers.Count}, туннелей {model.Tunnels.Count}");
         Check("нет ошибок рендера", !stats.Failed, stats.Error);
+
+        // Пиры должны быть самостоятельными элементами схемы, а не только внутри протокола
+        var vm = new DoubleHop.App.ViewModels.MainViewModel();
+        vm.SeedDemoProject();
+
+        // Пиры живут внутри карточки протокола, а не отдельными элементами списка
+        var awgService = vm.Services.FirstOrDefault(s => s.SupportsPeers);
+        Check("пиры: список схемы содержит протокол с пирами",
+            awgService is not null && awgService.Peers.Count > 0,
+            awgService?.Peers.Count.ToString() ?? "нет протокола AmneziaWG");
+
+        Check("пиры: не являются отдельными элементами списка схемы",
+            !vm.SchemeItems.OfType<DoubleHop.App.ViewModels.AwgPeerViewModel>().Any(), "");
+
+        Check("пиры: у каждого есть приватный и публичный ключ",
+            awgService is not null && awgService.Peers.All(p =>
+                !string.IsNullOrWhiteSpace(p.PrivateKey) && !string.IsNullOrWhiteSpace(p.PublicKey) &&
+                p.PrivateKey != p.PublicKey), "");
+
+        // выбор пира переключает правую панель на его редактор
+        if (awgService is not null)
+        {
+            var peer = awgService.Peers[0];
+            vm.SelectPeerCommand.Execute(peer);
+            Check("пиры: выбор пира переключает свойства", ReferenceEquals(vm.SelectedItem, peer), "");
+
+            awgService.AddPeer("новое устройство");
+            Check("пиры: новое устройство сразу в карточке протокола",
+                awgService.Peers.Count >= 2, awgService.Peers.Count.ToString());
+        }
+
+        // Карта ↔ список: выбор пира и туннеля должен быть двусторонним
+        if (awgService is not null && awgService.Peers.Count > 0)
+        {
+            var mapPeer = awgService.Peers[0];
+            vm.SelectPeerById(mapPeer.Id);
+            Check("карта → список: выбор пира по id", ReferenceEquals(vm.SelectedItem, mapPeer), "");
+            Check("список → карта: id выбранного пира", vm.SelectedPeerId == mapPeer.Id, "");
+        }
+
+        var tunnel = vm.SchemeItems.OfType<DoubleHop.App.ViewModels.TunnelViewModel>().FirstOrDefault();
+        if (tunnel is not null)
+        {
+            vm.SelectTunnelById(tunnel.Id);
+            Check("карта → список: выбор туннеля по id", ReferenceEquals(vm.SelectedItem, tunnel), "");
+            Check("список → карта: id выбранного туннеля", vm.SelectedTunnelId == tunnel.Id, "");
+        }
+
+        // --- удаление пира и протокола ---
+        if (awgService is not null)
+        {
+            awgService.AddPeer("временное устройство");
+            var temporary = awgService.Peers.Last();
+            var countBefore = awgService.Peers.Count;
+
+            vm.SelectPeerById(temporary.Id);
+            awgService.RemovePeer(temporary);
+
+            Check("удаление пира: устройство действительно удалено",
+                awgService.Peers.Count == countBefore - 1 && awgService.Peers.All(p => p.Id != temporary.Id),
+                $"{countBefore} → {awgService.Peers.Count}");
+            Check("удаление пира: выбор ушёл с удалённого устройства",
+                !ReferenceEquals(vm.SelectedItem, temporary), "");
+
+            // удаляем все устройства: пустой список не должен сам восстанавливаться
+            while (awgService.Peers.Count > 0)
+                awgService.RemovePeer(awgService.Peers[0]);
+
+            Check("удаление пира: пустой список пиров не восстанавливается",
+                awgService.Peers.Count == 0, awgService.Peers.Count.ToString());
+
+            // протокол удаляется, даже когда в списке выбран его пир
+            awgService.AddPeer("для проверки протокола");
+            vm.SelectPeerById(awgService.Peers[0].Id);
+
+            Check("удаление протокола: доступно при выбранном пире",
+                ReferenceEquals(vm.ServiceForActions, awgService), "");
+
+            var servicesBefore = vm.Services.Count;
+            vm.RemoveService(awgService);
+            Check("удаление протокола: протокол удалён",
+                vm.Services.Count == servicesBefore - 1, $"{servicesBefore} → {vm.Services.Count}");
+            Check("удаление протокола: выбор переведён на другой элемент",
+                vm.SelectedItem is not null && !ReferenceEquals(vm.SelectedItem, awgService), "");
+        }
 
         // Геометрия полосы протокола: три строки (название, порты, состояние слева-внизу)
         // не должны пересекаться ни при каком масштабе шрифта.
@@ -94,8 +182,24 @@ internal static class Program
     private static TopologyModel BuildDemoModel() => new()
     {
         Title = "DOUBLE_HOP",
-        Subtitle = "схема: клиент → A → B → интернет",
+        Subtitle = "схема: пиры → протоколы → A → туннели → B → интернет",
         UpdatedAt = DateTimeOffset.Now,
+        Peers = new List<PeerCardModel>
+        {
+            new() { Id = Guid.NewGuid(), Name = "телефон", Address = "10.20.20.2/32", Enabled = true,
+                Health = HealthState.Online, Detail = "AmneziaWG: интерфейс awg0" },
+            new() { Id = Guid.NewGuid(), Name = "ноутбук", Address = "10.20.20.3/32", Enabled = true,
+                Health = HealthState.Online, Detail = "AmneziaWG: интерфейс awg0" }
+        },
+        Tunnels = new List<TunnelCardModel>
+        {
+            new() { Id = Guid.NewGuid(), Name = "Туннель 1", Interface = "dhtun", Subnet = "10.100.0.0/24",
+                Ports = "A 10.100.0.2 ↔ B 10.100.0.1", Enabled = true, Health = HealthState.Online,
+                Detail = "MTU 1380, порт 51820" },
+            new() { Id = Guid.NewGuid(), Name = "Туннель 2", Interface = "dhtun2", Subnet = "10.101.0.0/24",
+                Ports = "A 10.101.0.2 ↔ B 10.101.0.1", Enabled = true, Health = HealthState.Degraded,
+                Detail = "MTU 1380, порт 51821" }
+        },
         Entry = new NodeCardModel
         {
             Id = Guid.NewGuid(),

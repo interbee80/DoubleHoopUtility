@@ -62,8 +62,18 @@ public sealed class PlinkTransport : ISshTransport
         if (!string.IsNullOrEmpty(password))
             args.AddRange(new[] { "-pw", password });
 
-        if (!string.IsNullOrWhiteSpace(node.Ssh.PrivateKeyPath) && File.Exists(node.Ssh.PrivateKeyPath))
-            args.AddRange(new[] { "-i", node.Ssh.PrivateKeyPath });
+        // Ключ передаём только если он реально нужен и понятен plink:
+        //  - пользователь выбрал вход по ключу (иначе plink сперва пробует ключ
+        //    и сыплет «Unable to use key file», хотя вход должен быть по паролю);
+        //  - формат ключа — PuTTY (.ppk). Новый OpenSSH-формат plink не читает.
+        var keyPath = node.Ssh.PrivateKeyPath;
+        if (node.Ssh.AuthMethod == SshAuthMethod.PrivateKey &&
+            !string.IsNullOrWhiteSpace(keyPath) &&
+            keyPath.EndsWith(".ppk", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(keyPath))
+        {
+            args.AddRange(new[] { "-i", keyPath });
+        }
 
         args.AddRange(new[] { "-hostkey", fingerprint });
         return args;

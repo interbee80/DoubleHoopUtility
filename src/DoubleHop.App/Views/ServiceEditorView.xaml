@@ -37,6 +37,14 @@
             <Separator/>
 
             <DockPanel>
+                <!-- Туннель-транспорт: показываем выбор, только если туннелей несколько -->
+                <StackPanel Visibility="{Binding HasTunnelChoice, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="ТУННЕЛЬ A ↔ B" Style="{StaticResource Caption}"/>
+                    <ComboBox ItemsSource="{Binding TunnelOptions}"
+                              SelectedValue="{Binding TunnelId, Mode=TwoWay}"
+                              SelectedValuePath="Id" DisplayMemberPath="Name" Margin="0,0,0,8"/>
+                </StackPanel>
+
                 <TextBlock Text="ПАРАМЕТРЫ ПРОТОКОЛА" Style="{StaticResource SectionTitle}"/>
                 <Button DockPanel.Dock="Right" HorizontalAlignment="Right" Content="Перегенерировать"
                         Padding="8,3" FontSize="11" Click="OnRegenerateClick" Margin="0"/>
@@ -47,12 +55,35 @@
                     <DataTemplate>
                         <StackPanel>
                             <TextBlock Text="{Binding Label}" Style="{StaticResource Caption}"/>
+
+                            <!-- обычный текст -->
                             <TextBox Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
                                      Visibility="{Binding IsText, Converter={StaticResource BoolToVis}}"
                                      FontFamily="Consolas" FontSize="11.5"/>
-                            <TextBox Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
-                                     Visibility="{Binding IsSecret, Converter={StaticResource BoolToVis}}"
-                                     FontFamily="Consolas" FontSize="11.5"/>
+
+                            <!-- секрет или приватный ключ: строка + кнопка генерации (если пусто) -->
+                            <DockPanel Visibility="{Binding IsSecret, Converter={StaticResource BoolToVis}}">
+                                <Button Content="Сгенерировать" DockPanel.Dock="Right" Padding="8,2" FontSize="10.5"
+                                        Margin="6,0,0,6" VerticalAlignment="Bottom"
+                                        Command="{Binding GenerateCommand}"
+                                        Visibility="{Binding IsPrivateKey, Converter={StaticResource BoolToVis}}"
+                                        ToolTip="Создать новый приватный ключ. Публичный пересчитается автоматически."/>
+                                <TextBox Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                         FontFamily="Consolas" FontSize="11.5"/>
+                            </DockPanel>
+
+                            <!-- публичный ключ: только чтение, вычисляется из приватного -->
+                            <DockPanel Visibility="{Binding IsReadOnly, Converter={StaticResource BoolToVis}}">
+                                <Button Content="Копировать" DockPanel.Dock="Right" Padding="8,2" FontSize="10.5"
+                                        Margin="6,0,0,6" VerticalAlignment="Bottom" Click="OnCopyFieldClick"
+                                        Tag="{Binding Value}"/>
+                                <TextBox Text="{Binding Value, Mode=OneWay}"
+                                         IsReadOnly="True" Background="{StaticResource SurfaceBrush}"
+                                         Foreground="{StaticResource TextMutedBrush}"
+                                         FontFamily="Consolas" FontSize="11.5"
+                                         ToolTip="Публичный ключ вычисляется из приватного и не редактируется"/>
+                            </DockPanel>
+
                             <CheckBox Content="включено" IsChecked="{Binding BoolValue, Mode=TwoWay}"
                                       Visibility="{Binding IsBoolean, Converter={StaticResource BoolToVis}}"/>
                             <TextBlock Text="{Binding Hint}" FontSize="10" Foreground="{StaticResource TextDimBrush}"
@@ -61,6 +92,68 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
+
+            <!-- Пиры интерфейса AmneziaWG: интерфейс один, устройств — сколько нужно -->
+            <StackPanel Visibility="{Binding SupportsPeers, Converter={StaticResource BoolToVis}}">
+                <Separator/>
+
+                <DockPanel Margin="0,0,0,6">
+                    <TextBlock Text="ПИРЫ (УСТРОЙСТВА)" Style="{StaticResource SectionTitle}" Margin="0"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="Добавить" Padding="8,3" FontSize="11" Margin="0,0,4,0"
+                                Click="OnAddPeerClick"
+                                ToolTip="Прикрепить к интерфейсу новое устройство: свои ключи и свой адрес"/>
+                        <Button Content="Удалить" Padding="8,3" FontSize="11" Margin="0"
+                                Click="OnRemovePeerClick"
+                                ToolTip="Открепить выбранное устройство от интерфейса"/>
+                    </StackPanel>
+                </DockPanel>
+
+                <ListBox ItemsSource="{Binding Peers}" SelectedItem="{Binding SelectedPeer, Mode=TwoWay}"
+                         MaxHeight="230" Margin="0,0,0,8">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border Style="{StaticResource CardBorder}" Padding="8,6" Margin="0,0,0,4">
+                                <StackPanel>
+                                    <DockPanel>
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="11.5"/>
+                                        <CheckBox Content="вкл" DockPanel.Dock="Right" HorizontalAlignment="Right"
+                                                  FontSize="10" Margin="0"
+                                                  IsChecked="{Binding Enabled, Mode=TwoWay}"/>
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding Summary}" FontSize="10.5"
+                                               Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- Настройки выбранного пира -->
+                <StackPanel DataContext="{Binding SelectedPeer}"
+                            Visibility="{Binding Converter={StaticResource NullToVisCollapsed}}">
+                    <TextBlock Text="Имя устройства" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                    <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"/>
+
+                    <TextBlock Text="Адрес в туннеле" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                    <TextBox Text="{Binding Address, UpdateSourceTrigger=PropertyChanged}"/>
+
+                    <TextBlock Text="Приватный ключ устройства" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                    <DockPanel>
+                        <Button Content="Сгенерировать" DockPanel.Dock="Right" Padding="8,2" FontSize="10.5"
+                                Margin="6,0,0,6" VerticalAlignment="Bottom"
+                                Command="{Binding GenerateKeyCommand}" IsEnabled="{Binding CanGenerateKey}"/>
+                        <TextBox Text="{Binding PrivateKey, UpdateSourceTrigger=PropertyChanged}"
+                                 FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"/>
+                    </DockPanel>
+
+                    <TextBlock Text="Публичный ключ (только чтение)" FontSize="10.5"
+                               Foreground="{StaticResource TextMutedBrush}"/>
+                    <TextBox Text="{Binding PublicKey, Mode=OneWay}" IsReadOnly="True"
+                             Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource TextMutedBrush}"
+                             FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"/>
+                </StackPanel>
+            </StackPanel>
 
             <Separator/>
 

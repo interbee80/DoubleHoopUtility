@@ -13,9 +13,13 @@ public static class UdpRelayBuilder
     public const string RemotePath = "/etc/nftables.d/doublehop-udp.nft";
     public const string ServiceUnitPath = "/etc/systemd/system/doublehop-udp.service";
 
+    /// <summary>
+    /// UDP-протоколы, которые требуют DNAT на узле A. Клиентский AmneziaWG сюда не входит:
+    /// он поднимается на самом A, а его трафик уходит в туннель A↔B.
+    /// </summary>
     public static List<(PublishedService Service, ProtocolContext Context)> UdpServices(VpnProject project, VpsNode entry) =>
         project.ServicesOfEntry(entry.Id)
-            .Where(s => s.Enabled)
+            .Where(s => s.Enabled && s.ProtocolKey != "amneziawg")
             .Select(s => (Service: s, Provider: ProtocolRegistry.TryGet(s.ProtocolKey)))
             .Where(x => x.Provider is { Definition.Transport: ProtocolTransport.Udp })
             .Select(x => (x.Service, ProtocolRegistry.CreateContext(project, x.Service)))

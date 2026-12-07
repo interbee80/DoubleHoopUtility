@@ -60,16 +60,40 @@
             </StackPanel>
 
             <StackPanel Visibility="{Binding AuthByKey, Converter={StaticResource BoolToVis}}">
-                <TextBlock Text="ФАЙЛ ПРИВАТНОГО КЛЮЧА" Style="{StaticResource Caption}"/>
+                <DockPanel Margin="0,0,0,3">
+                    <TextBlock Text="ФАЙЛ ПРИВАТНОГО КЛЮЧА" Style="{StaticResource Caption}" Margin="0"/>
+                    <Button Content="Сгенерировать" DockPanel.Dock="Right" HorizontalAlignment="Right"
+                            Padding="8,2" FontSize="10.5" Margin="6,6,0,0"
+                            Click="OnGenerateSshKeyClick"
+                            IsEnabled="{Binding CanGenerateSshKey}"
+                            ToolTip="Создать новый приватный ключ. Доступно, только когда ключа ещё нет. Публичная часть вычисляется автоматически."/>
+                </DockPanel>
                 <TextBox Text="{Binding PrivateKeyPath, UpdateSourceTrigger=PropertyChanged}"/>
+                <TextBlock Text="{Binding SshKeyState}" FontSize="10"
+                           Foreground="{StaticResource TextDimBrush}" Margin="0,-2,0,6"/>
+
+                <TextBlock Text="ПУБЛИЧНЫЙ КЛЮЧ (ТОЛЬКО ЧТЕНИЕ)" Style="{StaticResource Caption}"/>
+                <TextBox Text="{Binding SshPublicKey, Mode=OneWay}" IsReadOnly="True"
+                         Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource TextMutedBrush}"
+                         FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="10.5"
+                         TextWrapping="Wrap" AcceptsReturn="True" MinHeight="42" MaxHeight="80"
+                         VerticalScrollBarVisibility="Auto"
+                         ToolTip="Вычисляется из файла приватного ключа (ssh-keygen -y)"/>
             </StackPanel>
 
             <CheckBox Content="Разрешить неизвестный host key (не проверять)" Margin="0,4,0,4"
                       IsChecked="{Binding AllowUnknownHostKey, Mode=TwoWay}"/>
 
-            <TextBlock Text="HOST KEY (SHA256)" Style="{StaticResource Caption}"/>
-            <TextBlock Text="{Binding HostKeyFingerprint}" FontFamily="Consolas" FontSize="11"
-                       Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap"/>
+            <DockPanel Margin="0,0,0,3">
+                <TextBlock Text="HOST KEY (SHA256)" Style="{StaticResource Caption}" Margin="0,0,0,0"/>
+                <Button Content="Сбросить" DockPanel.Dock="Right" HorizontalAlignment="Right"
+                        Padding="8,2" FontSize="11" Margin="6,6,0,0"
+                        Click="OnResetHostKeyClick"
+                        ToolTip="Очистить запинненный отпечаток и запись в known_hosts. После сброса нажмите «Проверить SSH», чтобы запинить ключ заново."/>
+            </DockPanel>
+            <TextBox Text="{Binding HostKeyFingerprint, Mode=OneWay}" IsReadOnly="True"
+                     FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"
+                     ToolTip="{Binding HostKeyFingerprint}"/>
 
             <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                 <Button Content="Проверить SSH" Click="OnTestSshClick" Margin="0,0,6,0"/>

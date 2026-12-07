@@ -47,6 +47,7 @@ internal static class Program
                 "deploy" => await DeployAsync(),
                 "verify" => await VerifyAsync(),
                 "keyinstall" => await KeyInstallAsync(),
+                "hostkey" => await HostKeyAsync(),
                 "ping" => await PingAsync(),
                 "qr" => Qr(),
                 _ => Unknown(command)
@@ -78,6 +79,7 @@ internal static class Program
           deploy    [--project <файл>] [--only A|B] [--continue-on-error]
           verify    [--project <файл>]            проверka публичных портов и сервисов
           keyinstall [--project <файл>] [--node A|B]  установить SSH-ключ и переключиться на него
+          hostkey   [--project <файл>] [--node A|B] [--reset]  сбросить/обновить host key узла
           qr        [--project <файл>] [--service mtproto|socks5|amneziawg] [--out <каталог>] [--scale 10]
                     ссылки, конфиги и QR-коды (PNG) для клиентов
 
@@ -107,7 +109,7 @@ internal static class Program
     {
         try
         {
-            TrySave(project);
+            Store.Save(project);
         }
         catch (Exception ex)
         {
@@ -194,6 +196,7 @@ internal static class Program
             var result = await SshSession.TestAsync(node);
             Console.WriteLine($"[{node.Name}] {node.Ssh.User}@{node.SshHost}:{node.Ssh.Port} -> " +
                               (result.Success ? "OK" : "ОШИБКА"));
+            Console.WriteLine($"    {SshTransportFactory.Describe(node)}");
             Console.WriteLine(Indent(result.Combined));
 
             if (result.Success && !string.IsNullOrWhiteSpace(node.Ssh.HostKeyFingerprint))
@@ -390,7 +393,7 @@ internal static class Program
 
         var targets = nodeName.Equals("all", StringComparison.OrdinalIgnoreCase)
             ? project.Nodes
-            : project.Nodes.Where(n => n.Name.Equals(nodeName, StringComparison.OrdinalIgnoreCase)).ToList();
+            : project.Nodes.Where(n => MatchesNode(n, nodeName)).ToList();
 
         var failed = 0;
         foreach (var node in targets)
@@ -442,28 +445,17 @@ internal static class Program
             var artifacts = ShareLinks.Build(project, service);
             Console.WriteLine($"== {service.ProtocolKey} (A:{service.PublicPort}) ==");
 
-            foreach (var artifact in artifacts)
+            // AmneziaWG: у каждого пира (устройства) свой профиль и свой QR
+            foreach (var peers in ShareLinks.BuildPeers(project, service))
             {
-                var baseName = Sanitize(artifact.Title);
-                var textFile = Path.Combine(outDir, baseName + (artifact.Kind == ShareArtifactKind.Config ? ".conf" : ".txt"));
-                File.WriteAllText(textFile, artifact.Content);
-                Console.WriteLine($"  {artifact.Title}");
-                Console.WriteLine($"    текст: {textFile}");
+                Console.WriteLine($"  -- устройство «{peers.Peer.Name}» ({peers.Peer.Address}) --");
 
-                if (!artifact.HasQr)
-                {
-                    Console.WriteLine("    QR: не требуется");
-                    continue;
-                }
-
-                var matrix = QrPresets.Encode(artifact.QrPayload!);
-                var png = PngImage.RenderQr(matrix, Math.Max(scale, QrPresets.ScaleFor(matrix.Size)), margin: 3);
-                var pngFile = Path.Combine(outDir, baseName + ".png");
-                File.WriteAllBytes(pngFile, png);
-
-                Console.WriteLine($"    QR:    {pngFile} (v{matrix.Version}, {matrix.Size}x{matrix.Size})");
-                count++;
+                foreach (var artifact in peers.Artifacts)
+                    count += WriteArtifact(artifact, outDir, scale, "    ");
             }
+
+            foreach (var artifact in artifacts)
+                count += WriteArtifact(artifact, outDir, scale, "  ");
 
             Console.WriteLine();
         }
@@ -472,9 +464,81 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>Пишет артефакт (текст + при необходимости PNG) и печатает строки отчёта.</summary>
+    private static int WriteArtifact(ShareArtifact artifact, string outDir, int scale, string indent)
+    {
+        var baseName = Sanitize(artifact.Title);
+        var textFile = Path.Combine(outDir, baseName + (artifact.Kind == ShareArtifactKind.Config ? ".conf" : ".txt"));
+        File.WriteAllText(textFile, artifact.Content);
+        Console.WriteLine($"{indent}{artifact.Title}");
+        Console.WriteLine($"{indent}  текст: {textFile}");
+
+        if (!artifact.HasQr)
+        {
+            Console.WriteLine($"{indent}  QR: не требуется");
+            return 0;
+        }
+
+        var matrix = QrPresets.Encode(artifact.QrPayload!);
+        var png = PngImage.RenderQr(matrix, Math.Max(scale, QrPresets.ScaleFor(matrix.Size)), margin: 3);
+        var pngFile = Path.Combine(outDir, baseName + ".png");
+        File.WriteAllBytes(pngFile, png);
+
+        Console.WriteLine($"{indent}  QR:    {pngFile} (v{matrix.Version}, {matrix.Size}x{matrix.Size})");
+        return 1;
+    }
+
     private static string Sanitize(string name) =>
         string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
 
+    // ---------------- hostkey ----------------
+
+    /// <summary>`hostkey --reset` — сбросить пиннинг, иначе — получить/обновить отпечаток.</summary>
+    private static async Task<int> HostKeyAsync()
+    {
+        var project = LoadProject();
+        var nodeFilter = Optional("node", "all");
+
+        var nodes = nodeFilter.Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? project.Nodes
+            : project.Nodes.Where(n => MatchesNode(n, nodeFilter)).ToList();
+
+        var reset = Options.ContainsKey("reset");
+
+        foreach (var node in nodes)
+        {
+            Console.WriteLine($"[{node.Name}] {(reset ? "сброс" : "обновление")} host key");
+
+            if (reset)
+            {
+                var before = node.Ssh.HostKeyFingerprint;
+                var knownHostsCleared = await HostKeyService.ResetAsync(node);
+                Console.WriteLine($"  было:        {(string.IsNullOrWhiteSpace(before) ? "(пусто)" : before)}");
+                Console.WriteLine($"  known_hosts: {(knownHostsCleared ? "запись удалена" : "записи не было")}");
+            }
+
+            var fingerprint = await HostKeyService.EnsureAsync(node);
+            Console.WriteLine(fingerprint is null
+                ? "  ОШИБКА: отпечаток получить не удалось"
+                : $"  стало:       {fingerprint}");
+        }
+
+        TrySave(project);
+        return 0;
+    }
+    /// <summary>
+    /// Узел можно указать как «A», «A (Ru)» или «a» — сравниваем и по имени,
+    /// и по первому слову: узлы часто называются с пояснением в скобках.
+    /// </summary>
+    private static bool MatchesNode(VpsNode node, string filter)
+    {
+        if (node.Name.Equals(filter, StringComparison.OrdinalIgnoreCase)) return true;
+        if (node.Name.StartsWith(filter + " ", StringComparison.OrdinalIgnoreCase)) return true;
+        if (node.Name.StartsWith(filter + "(", StringComparison.OrdinalIgnoreCase)) return true;
+
+        return node.Name.Length > 0 &&
+               node.Name[..1].Equals(filter, StringComparison.OrdinalIgnoreCase);
+    }
     private static string Indent(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";

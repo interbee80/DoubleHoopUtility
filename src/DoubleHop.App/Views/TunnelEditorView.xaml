@@ -1,0 +1,121 @@
+<UserControl x:Class="DoubleHop.App.Views.TunnelEditorView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:DoubleHop.App.ViewModels">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,6,0">
+
+            <DockPanel Margin="0,0,0,8">
+                <TextBlock Text="ТУННЕЛЬ A ↔ B" Style="{StaticResource SectionTitle}" Margin="0"/>
+                <Button Content="Перегенерировать ключи" DockPanel.Dock="Right" HorizontalAlignment="Right"
+                        Padding="8,3" FontSize="11" Margin="0" Click="OnRegenerateKeysClick"
+                        ToolTip="Создать новые ключи обеих сторон туннеля"/>
+            </DockPanel>
+
+            <CheckBox Content="туннель включён" IsChecked="{Binding Enabled, Mode=TwoWay}"/>
+
+            <TextBlock Text="ОБЩИЕ ПАРАМЕТРЫ (одинаковы на A и B)" Style="{StaticResource Caption}"/>
+
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition/>
+                    <RowDefinition/>
+                    <RowDefinition/>
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,6,0">
+                    <TextBlock Text="MTU" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                    <TextBox Text="{Binding Mtu, UpdateSourceTrigger=PropertyChanged}"/>
+                </StackPanel>
+                <StackPanel Grid.Row="0" Grid.Column="1">
+                    <TextBlock Text="порт туннеля на B" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                    <TextBox Text="{Binding ListenPort, UpdateSourceTrigger=PropertyChanged}"/>
+                </StackPanel>
+
+                <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,6,0">
+                    <TextBlock Text="Jc / Jmin / Jmax" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBox Text="{Binding Jc, UpdateSourceTrigger=PropertyChanged}" Width="46" Margin="0,0,4,6"/>
+                        <TextBox Text="{Binding Jmin, UpdateSourceTrigger=PropertyChanged}" Width="46" Margin="0,0,4,6"/>
+                        <TextBox Text="{Binding Jmax, UpdateSourceTrigger=PropertyChanged}" Width="46" Margin="0,0,4,6"/>
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel Grid.Row="1" Grid.Column="1">
+                    <TextBlock Text="S1 / S2 / S3 / S4" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBox Text="{Binding S1, UpdateSourceTrigger=PropertyChanged}" Width="38" Margin="0,0,4,6"/>
+                        <TextBox Text="{Binding S2, UpdateSourceTrigger=PropertyChanged}" Width="38" Margin="0,0,4,6"/>
+                        <TextBox Text="{Binding S3, UpdateSourceTrigger=PropertyChanged}" Width="38" Margin="0,0,4,6"/>
+                        <TextBox Text="{Binding S4, UpdateSourceTrigger=PropertyChanged}" Width="38" Margin="0,0,4,6"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2">
+                    <TextBlock Text="H1 / H2 / H3 / H4" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBox Text="{Binding H1, UpdateSourceTrigger=PropertyChanged}" Width="70" Margin="0,0,4,6"/>
+                        <TextBox Text="{Binding H2, UpdateSourceTrigger=PropertyChanged}" Width="70" Margin="0,0,4,6"/>
+                        <TextBox Text="{Binding H3, UpdateSourceTrigger=PropertyChanged}" Width="70" Margin="0,0,4,6"/>
+                        <TextBox Text="{Binding H4, UpdateSourceTrigger=PropertyChanged}" Width="70" Margin="0,0,4,6"/>
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+
+            <Separator/>
+
+            <TextBlock Text="СТОРОНА A (вход)" Style="{StaticResource Caption}"/>
+            <TextBlock Text="Адрес в туннеле" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+            <TextBox Text="{Binding AddressA, UpdateSourceTrigger=PropertyChanged}"/>
+
+            <TextBlock Text="Приватный ключ A" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+            <DockPanel>
+                <Button Content="Сгенерировать" DockPanel.Dock="Right" Padding="8,2" FontSize="10.5"
+                        Margin="6,0,0,6" VerticalAlignment="Bottom" Click="OnGenerateKeyAClick"
+                        IsEnabled="{Binding CanGenerateA}"/>
+                <TextBox Text="{Binding PrivateKeyA, UpdateSourceTrigger=PropertyChanged}"
+                         FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"/>
+            </DockPanel>
+
+            <TextBlock Text="Публичный ключ A (только чтение)" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+            <TextBox Text="{Binding PublicKeyA, Mode=OneWay}" IsReadOnly="True"
+                     Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource TextMutedBrush}"
+                     FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"/>
+
+            <Separator/>
+
+            <TextBlock Text="СТОРОНА B (выход)" Style="{StaticResource Caption}"/>
+            <TextBlock Text="Адрес в туннеле" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+            <TextBox Text="{Binding AddressB, UpdateSourceTrigger=PropertyChanged}"/>
+
+            <TextBlock Text="Приватный ключ B" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+            <DockPanel>
+                <Button Content="Сгенерировать" DockPanel.Dock="Right" Padding="8,2" FontSize="10.5"
+                        Margin="6,0,0,6" VerticalAlignment="Bottom" Click="OnGenerateKeyBClick"
+                        IsEnabled="{Binding CanGenerateB}"/>
+                <TextBox Text="{Binding PrivateKeyB, UpdateSourceTrigger=PropertyChanged}"
+                         FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"/>
+            </DockPanel>
+
+            <TextBlock Text="Публичный ключ B (только чтение)" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}"/>
+            <TextBox Text="{Binding PublicKeyB, Mode=OneWay}" IsReadOnly="True"
+                     Background="{StaticResource SurfaceBrush}" Foreground="{StaticResource TextMutedBrush}"
+                     FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="11"/>
+
+            <Separator/>
+
+            <TextBlock Text="ХАРАКТЕРИСТИКИ" Style="{StaticResource SectionTitle}"/>
+            <ItemsControl ItemsSource="{Binding Characteristics}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding StringFormat=• {0}}" FontSize="11.5"
+                                   Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,1,0,0"/>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

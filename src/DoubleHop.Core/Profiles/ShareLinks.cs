@@ -1,5 +1,6 @@
 using DoubleHop.Core.Models;
 using DoubleHop.Core.Protocols;
+using DoubleHop.Core.Protocols.Providers;
 
 namespace DoubleHop.Core.Profiles;
 
@@ -23,6 +24,50 @@ public static class ShareLinks
             "amneziawg" => AmneziaWg(context),
             "socks5" => Socks5(context),
             _ => Fallback(context, provider)
+        };
+    }
+
+    /// <summary>
+    /// Артефакты AmneziaWG по пирам: у каждого устройства свой конфиг и свои реквизиты.
+    /// Возвращает пары «пир → артефакты», чтобы UI и CLI могли выгрузить QR на каждого.
+    /// </summary>
+    public static IReadOnlyList<(AwgPeer Peer, IReadOnlyList<ShareArtifact> Artifacts)> BuildPeers(
+        VpnProject project, PublishedService service)
+    {
+        if (!service.ProtocolKey.Equals("amneziawg", StringComparison.OrdinalIgnoreCase))
+            return Array.Empty<(AwgPeer, IReadOnlyList<ShareArtifact>)>();
+
+        var provider = ProtocolRegistry.Get(service.ProtocolKey);
+        var context = ProtocolRegistry.CreateContext(project, service);
+        var awg = (AmneziaWgProvider)provider;
+
+        return awg.ActivePeersList(service)
+            .Select(peer => (peer, (IReadOnlyList<ShareArtifact>)PeerArtifacts(context, awg, peer)))
+            .ToList();
+    }
+
+    private static List<ShareArtifact> PeerArtifacts(
+        ProtocolContext context, AmneziaWgProvider provider, AwgPeer peer)
+    {
+        var conf = StripComments(provider.BuildClientProfile(context, peer));
+
+        var details = $"""
+            Пир:      {peer.Name}
+            Endpoint: {context.EntryHost}:{context.PublicPort}
+            Address:  {peer.Address}
+            MTU:      {context.I("mtu", 1420)}
+            DNS:      {context.S("dns")}
+            Jc/S1/S2: {context.I("jc", 5)}/{context.I("s1", 30)}/{context.I("s2", 50)}
+            H1..H4:   {context.S("h1")}, {context.S("h2")}, {context.S("h3")}, {context.S("h4")}
+            PublicKey сервера: {context.S("server_public_key")}
+            """;
+
+        return new List<ShareArtifact>
+        {
+            new($"AmneziaWG · {peer.Name}", ShareArtifactKind.Config, conf,
+                $"Профиль устройства «{peer.Name}». Импорт в AmneziaWG файлом или по QR."),
+            new($"AmneziaWG · {peer.Name}: реквизиты", ShareArtifactKind.Note, details,
+                "Параметры для ручного ввода.")
         };
     }
 
