@@ -148,14 +148,14 @@ internal static class Program
 
         project.Services.Clear();
 
-        var mtproto = ProtocolRegistry.CreateService("mtproto", entry.Id, exit.Id);
+        var mtproto = ProtocolRegistry.CreateService(ProtocolType.mtproto, entry.Id, exit.Id);
         mtproto.PublicPort = 443;
         mtproto.TargetPort = 443;
         project.Services.Add(mtproto);
 
         if (!Options.ContainsKey("no-socks5"))
         {
-            var socks = ProtocolRegistry.CreateService("socks5", entry.Id, exit.Id);
+            var socks = ProtocolRegistry.CreateService(ProtocolType.socks5, entry.Id, exit.Id);
             socks.PublicPort = 1080;
             socks.TargetPort = 1080;
             project.Services.Add(socks);
@@ -163,7 +163,7 @@ internal static class Program
 
         if (!Options.ContainsKey("no-awg"))
         {
-            var awg = ProtocolRegistry.CreateService("amneziawg", entry.Id, exit.Id);
+            var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry.Id, exit.Id);
             awg.PublicPort = 51820;
             awg.TargetPort = 51820;
             project.Services.Add(awg);
@@ -431,7 +431,7 @@ internal static class Program
         var services = filter.Equals("all", StringComparison.OrdinalIgnoreCase)
             ? project.Services.Where(s => s.Enabled)
             : project.Services.Where(s => s.Enabled &&
-                                          s.ProtocolKey.Equals(filter, StringComparison.OrdinalIgnoreCase));
+                                          s.ProtocolKey.ToString().Equals(filter, StringComparison.OrdinalIgnoreCase));
 
         var outDir = Options.TryGetValue("out", out var dir)
             ? dir

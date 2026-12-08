@@ -13,7 +13,7 @@ public sealed class AmneziaWgProvider : IProtocolProvider
 {
     public ProtocolDefinition Definition { get; } = new()
     {
-        Key = "amneziawg",
+        Key = ProtocolType.amneziawg,
         DisplayName = "AmneziaWG (VPN)",
         ShortName = "AmneziaWG",
         Transport = ProtocolTransport.Udp,

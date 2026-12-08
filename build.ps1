@@ -22,7 +22,7 @@ try {
 
     if (-not $SkipTests) {
         Write-Host "== core self-tests ==" -ForegroundColor Cyan
-        & ".\tools\DoubleHop.SelfTest\bin\$Configuration\net8.0\DoubleHop.SelfTest.exe"
+        & ".\tools\DoubleHop.SelfTest\bin\$Configuration\net8.0-windows\DoubleHop.SelfTest.exe"
         if ($LASTEXITCODE -ne 0) { throw "Core self-tests failed" }
 
         Write-Host "== topology map render check ==" -ForegroundColor Cyan

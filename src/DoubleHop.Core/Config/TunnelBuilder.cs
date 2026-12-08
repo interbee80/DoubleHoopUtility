@@ -216,7 +216,7 @@ public static class TunnelBuilder
             // трафик растекался бы по всем сразу
             var table = 100 + project.Tunnels.Where(x => x.Enabled).ToList().IndexOf(tunnel);
 
-            foreach (var service in project.Services.Where(s => s.Enabled && s.ProtocolKey == "amneziawg"
+            foreach (var service in project.Services.Where(s => s.Enabled && s.ProtocolKey == ProtocolType.amneziawg
                                                                 && TunnelsOf(project, s).Contains(tunnel)))
             {
                 var context = ProtocolRegistry.CreateContext(project, service);

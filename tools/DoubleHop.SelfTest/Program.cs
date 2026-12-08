@@ -1,9 +1,13 @@
 using DoubleHop.Core.Config;
 using DoubleHop.Core.Models;
+using DoubleHop.Core.Profiles;
 using DoubleHop.Core.Protocols;
 using DoubleHop.Core.Security;
 using DoubleHop.Core.Ssh;
 using DoubleHop.Core.Storage;
+using ShareLinks = DoubleHop.Core.Profiles.ShareLinks;
+using VpnLink = DoubleHop.Core.Profiles.VpnLink;
+using Qr = DoubleHop.Core.Qr;
 
 namespace DoubleHop.SelfTest;
 
@@ -23,6 +27,7 @@ internal static class Program
         HaproxyGeneration();
         UdpNatGeneration();
         QrEncoding();
+        WebProxy();
         ShareArtifacts();
         ComposeGeneration();
         ClientProfiles();
@@ -42,6 +47,8 @@ internal static class Program
         PeerAddressNormalization();
         ClientTrafficRouting();
         TunnelAllowedIps();
+        VlessReality();
+        ExitFirewallInterface();
 
         Console.WriteLine(_failed == 0 ? "\nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ" : $"\nПРОВАЛЕНО ПРОВЕРОК: {_failed}");
         return _failed == 0 ? 0 : 1;
@@ -98,6 +105,100 @@ internal static class Program
     /// В WireGuard AllowedIPs работает и как таблица маршрутизации: если на стороне A
     /// указать только адрес B, интерфейс молча дропает весь трафик в интернет.
     /// </summary>
+    /// <summary>VLESS + Reality: конфиг Xray, compose и клиентская ссылка.</summary>
+    private static void VlessReality()
+    {
+        var project = VpnProject.CreateDefault();
+        var vless = ProtocolRegistry.CreateService(ProtocolType.vless, project.Entry!.Id, project.Exit!.Id);
+        project.Services.Add(vless);
+
+        var provider = ProtocolRegistry.Get(ProtocolType.vless);
+        provider.EnsureSecrets(vless);
+
+        Check("VLESS: UUID сгенерирован", Guid.TryParse(vless.Setting("uuid"), out _), vless.Setting("uuid"));
+        Check("VLESS: short id 8 hex", vless.Setting("short_id").Length == 8, vless.Setting("short_id"));
+        Check("VLESS: пара ключей Reality",
+            vless.Setting("private_key").Length > 0 && vless.Setting("public_key").Length > 0 &&
+            vless.Setting("private_key") != vless.Setting("public_key"),
+            $"{vless.Setting("private_key").Length}/{vless.Setting("public_key").Length}");
+
+        // публичный ключ выводится из приватного тем же способом, что и xray x25519
+        Check("VLESS: публичный ключ соответствует приватному",
+            DoubleHop.Core.Protocols.Providers.VlessRealityProvider.PublicKeyOf(vless.Setting("private_key")) ==
+            vless.Setting("public_key"), "");
+
+        var context = ProtocolRegistry.CreateContext(project, vless);
+        var config = DoubleHop.Core.Protocols.Providers.VlessRealityProvider.BuildConfig(context);
+
+        Check("VLESS: конфиг — валидный JSON",
+            IsJson(config), config[..Math.Min(config.Length, 200)]);
+        Check("VLESS: есть inbound vless reality",
+            config.Contains("\"protocol\": \"vless\"") && config.Contains("\"security\": \"reality\""), "");
+        Check("VLESS: клиент, dest и SNI попали в конфиг",
+            config.Contains(vless.Setting("uuid")) &&
+            config.Contains(vless.Setting("dest")) &&
+            config.Contains(vless.Setting("server_names")), "");
+        Check("VLESS: приватный ключ в конфиге, публичного нет",
+            config.Contains(vless.Setting("private_key")) && !config.Contains(vless.Setting("public_key")), "");
+
+        var profile = provider.BuildClientProfile(context);
+        Check("VLESS: ссылка vless:// с Reality-параметрами",
+            profile.Contains("vless://") && profile.Contains("security=reality") &&
+            profile.Contains("pbk=") && profile.Contains("sid="), profile);
+
+        var compose = provider.BuildComposeService(context) ?? "";
+        Check("VLESS: контейнер в host-сети с конфигом",
+            compose.Contains("network_mode: host") && compose.Contains("./vless:/etc/xray:ro"), compose);
+
+        var artifacts = DoubleHop.Core.Profiles.ShareLinks.Build(project, vless);
+        Check("VLESS: ссылка попадает в артефакты с QR",
+            artifacts.Any(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Link && a.HasQr), "");
+
+        var plan = DoubleHop.Core.Orchestration.DeploymentPlanner.Build(project);
+        Check("VLESS: подготовка конфига есть в плане узла B",
+            plan.Steps.Any(s => s.Title.Contains(ProtocolRegistry.DefinitionOf(ProtocolType.vless).DisplayName) &&
+                                s.Title.Contains("подготовка")),
+            string.Join(" | ", plan.Steps.Select(s => s.Title)));
+    }
+
+    /// <summary>
+    /// Правило ufw на узле B должно открывать порт сервиса на интерфейсе туннеля,
+    /// а не на интерфейсе клиентского VPN (иначе HAProxy упирается в таймаут).
+    /// </summary>
+    private static void ExitFirewallInterface()
+    {
+        var project = VpnProject.CreateDefault();
+        project.Entry!.PublicAddress = "203.0.113.10";
+        project.Exit!.PublicAddress = "198.51.100.20";
+
+        var vless = ProtocolRegistry.CreateService(ProtocolType.vless, project.Entry!.Id, project.Exit!.Id);
+        project.Services.Add(vless);
+        ProtocolRegistry.Get(ProtocolType.vless).EnsureSecrets(vless);
+
+        var tunnel = project.Tunnels[0];
+        tunnel.Interface = "dhtun";
+        project.EnsureTunnels();
+
+        var plan = DoubleHop.Core.Orchestration.DeploymentPlanner.Build(project);
+        var fw = plan.Steps.First(s => s.Title.StartsWith("Узел B") && s.Title.Contains("фаервол")).Script;
+
+        Check("Фаервол B: порт сервиса открыт на интерфейсе туннеля",
+            fw.Contains($"ufw allow in on dhtun to any port {vless.TargetPort}"), "");
+        Check("Фаервол B: порт туннеля открыт только узлу A",
+            fw.Contains($"ufw allow from {project.Entry!.PublicAddress} to any port {tunnel.ListenPort} proto udp"), "");
+    }
+    private static bool IsJson(string text)
+    {
+        try
+        {
+            System.Text.Json.JsonDocument.Parse(text);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
     private static void TunnelAllowedIps()
     {
         var project = VpnProject.CreateDefault();
@@ -119,7 +220,7 @@ internal static class Program
     private static void ClientTrafficRouting()
     {
         var project = VpnProject.CreateDefault();
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         awg.Set("server_address", "10.20.20.1/24");
         awg.Set("iface", "awg1");
         project.Services.Add(awg);
@@ -156,7 +257,7 @@ internal static class Program
     private static void PeerAddressNormalization()
     {
         var project = VpnProject.CreateDefault();
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         awg.Set("server_address", "10.20.20.1/24");
         awg.Set("iface", "awg1");
         project.Services.Add(awg);
@@ -166,7 +267,7 @@ internal static class Program
         awg.Peers.Add(new AwgPeer { Name = "занят интерфейсом", Address = "10.20.20.1/24" });
         awg.Peers.Add(new AwgPeer { Name = "чужой адрес", Address = "10.99.0.5/32" });
 
-        ProtocolRegistry.Get("amneziawg").EnsureSecrets(awg);
+        ProtocolRegistry.Get(ProtocolType.amneziawg).EnsureSecrets(awg);
 
         Check("Пиры: маска /24 заменяется на /32",
             awg.Peers[0].Address == "10.20.20.100/32", awg.Peers[0].Address);
@@ -200,7 +301,7 @@ internal static class Program
     private static void ProtocolTunnelBinding()
     {
         var project = VpnProject.CreateDefault();
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         awg.Set("server_address", "10.20.20.1/24");
         awg.Set("iface", "awg0");
         project.Services.Add(awg);
@@ -212,7 +313,7 @@ internal static class Program
         project.Tunnels.Add(second);
         project.EnsureTunnels();
 
-        var provider = ProtocolRegistry.Get("amneziawg");
+        var provider = ProtocolRegistry.Get(ProtocolType.amneziawg);
         provider.EnsureSecrets(awg);
 
         // по умолчанию протокол не привязан — трафик может идти в любой туннель
@@ -247,12 +348,12 @@ internal static class Program
     private static void InterfaceAddressMask()
     {
         var project = VpnProject.CreateDefault();
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         awg.Set("server_address", "10.20.20.2/32");
         awg.Set("iface", "awg0");
         project.Services.Add(awg);
 
-        var provider = (DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get("amneziawg");
+        var provider = (DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get(ProtocolType.amneziawg);
         provider.EnsureSecrets(awg);
 
         var context = ProtocolRegistry.CreateContext(project, awg);
@@ -268,7 +369,7 @@ internal static class Program
     private static void ComposeServiceNames()
     {
         var project = VpnProject.CreateDefault();
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         project.Services.Add(awg);
 
         var second = new TunnelConfig { Name = "Туннель 2", Interface = "dhtun2", ListenPort = 51821 };
@@ -312,11 +413,11 @@ internal static class Program
     private static void ClientAddressRemoved()
     {
         var project = VpnProject.CreateDefault();
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         awg.Set("server_address", "10.20.20.1/24");
         project.Services.Add(awg);
 
-        var provider = ProtocolRegistry.Get("amneziawg");
+        var provider = ProtocolRegistry.Get(ProtocolType.amneziawg);
         provider.EnsureSecrets(awg);
 
         var fields = provider.Definition.Fields.Select(f => f.Key).ToList();
@@ -371,7 +472,7 @@ internal static class Program
             $"{project.Tunnels[0].Subnet} / {project.Tunnels[1].Subnet}");
 
         // протокол идёт через выбранный туннель
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         awg.TunnelId = second.Id;
         project.Services.Add(awg);
 
@@ -405,13 +506,13 @@ internal static class Program
     private static void PeerModel()
     {
         var project = VpnProject.CreateDefault();
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         awg.Set("server_address", "10.20.20.1/24");
         awg.Set("iface", "awg0");
         awg.Set("target_port", "51820");
         project.Services.Add(awg);
 
-        var provider = ProtocolRegistry.Get("amneziawg");
+        var provider = ProtocolRegistry.Get(ProtocolType.amneziawg);
         provider.EnsureSecrets(awg);
 
         Check("Пиры: интерфейс имеет ключ и адрес",
@@ -461,7 +562,7 @@ internal static class Program
             System.Text.RegularExpressions.Regex.Matches(server2, @"(?m)^\[Peer\]").Count == 2, "");
 
         // старый формат (client_*) переносится в пир
-        var legacy = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var legacy = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         legacy.Peers.Clear();   // проект старого формата: пиров ещё нет, клиент лежал в настройках
         legacy.Set("server_address", "10.20.20.1/24");
         legacy.Set("client_private_key", DoubleHop.Core.Security.WireGuardKeyPair.Generate().PrivateKey);
@@ -495,13 +596,13 @@ internal static class Program
         var entry = project.Entry!.Id;
         var exit = project.Exit!.Id;
 
-        var one = ProtocolRegistry.CreateService("amneziawg", entry, exit);
+        var one = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry, exit);
         one.PublicPort = 8443;
         one.TargetPort = 51820;
         one.Set("server_address", "10.20.20.1/32");
         project.Services.Add(one);
 
-        var two = ProtocolRegistry.CreateService("amneziawg", entry, exit);
+        var two = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry, exit);
         two.PublicPort = 8443;
         two.TargetPort = 51820;
         two.Set("server_address", "10.20.20.1/32");
@@ -537,13 +638,13 @@ internal static class Program
         var entry = project.Entry!.Id;
         var exit = project.Exit!.Id;
 
-        var first = ProtocolRegistry.CreateService("amneziawg", entry, exit);
+        var first = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry, exit);
         first.PublicPort = 51820;
         first.Set("docker", "true");
         project.Services.Add(first);
 
         // копия с тем же контейнером и адресом — один и тот же хоп
-        var twin = ProtocolRegistry.CreateService("amneziawg", entry, exit);
+        var twin = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry, exit);
         twin.PublicPort = 51821;
         twin.Set("docker", "true");
         twin.Set("container", first.Setting("container"));
@@ -583,9 +684,9 @@ internal static class Program
     private static void DerivedKeyFields()
     {
         var project = VpnProject.CreateDefault();
-        var awg = ProtocolRegistry.CreateService("amneziawg", project.Entry!.Id, project.Exit!.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, project.Entry!.Id, project.Exit!.Id);
         project.Services.Add(awg);
-        var definition = ProtocolRegistry.Get("amneziawg").Definition;
+        var definition = ProtocolRegistry.Get(ProtocolType.amneziawg).Definition;
 
         var privField = definition.Fields.First(f => f.Key == "server_private_key");
         var pubField = definition.Fields.First(f => f.Key == "server_public_key");
@@ -706,10 +807,10 @@ internal static class Program
         var entry = project.Entry!;
         var exit = project.Exit!;
 
-        project.Services.Add(ProtocolRegistry.CreateService("mtproto", entry.Id, exit.Id));
-        project.Services.Add(ProtocolRegistry.CreateService("socks5", entry.Id, exit.Id));
+        project.Services.Add(ProtocolRegistry.CreateService(ProtocolType.mtproto, entry.Id, exit.Id));
+        project.Services.Add(ProtocolRegistry.CreateService(ProtocolType.socks5, entry.Id, exit.Id));
 
-        var wg = ProtocolRegistry.CreateService("amneziawg", entry.Id, exit.Id);
+        var wg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry.Id, exit.Id);
         wg.PublicPort = 51821;
         wg.TargetPort = 51821;
         project.Services.Add(wg);
@@ -766,9 +867,9 @@ internal static class Program
     private static void ProtocolSecrets()
     {
         var project = BuildSampleProject();
-        var mtproto = project.Services.First(s => s.ProtocolKey == "mtproto");
-        var socks = project.Services.First(s => s.ProtocolKey == "socks5");
-        var awg = project.Services.First(s => s.ProtocolKey == "amneziawg");
+        var mtproto = project.Services.First(s => s.ProtocolKey == ProtocolType.mtproto);
+        var socks = project.Services.First(s => s.ProtocolKey == ProtocolType.socks5);
+        var awg = project.Services.First(s => s.ProtocolKey == ProtocolType.amneziawg);
 
         Check("MTProto: secret 32 hex", mtproto.Setting("secret").Length == 32, mtproto.Setting("secret"));
         Check("SOCKS5: логин и пароль заданы",
@@ -794,7 +895,7 @@ internal static class Program
 
         Check("HAProxy: содержится frontend для MTProto", config.Contains("frontend fe_mtproto_443"));
         Check("HAProxy: содержится frontend для SOCKS5", config.Contains("frontend fe_socks5_1080"));
-        Check("HAProxy: UDP-протокол не попал в haproxy", !config.Contains("amneziawg"));
+        Check("HAProxy: UDP-протокол не попал в haproxy", !config.Contains(nameof(ProtocolType.amneziawg)));
         Check("HAProxy: бэкенд указывает на адрес B внутри туннеля",
             config.Contains(project.Tunnel.PeerBHost + ":443"), project.Tunnel.PeerBHost);
         Check("HAProxy: health-check включён", config.Contains("check inter 5s"));
@@ -812,8 +913,8 @@ internal static class Program
         Check("nftables: для клиентского AWG DNAT не генерируется", rules is null, rules);
 
         // А для UDP-протокола, который обслуживается на B, DNAT по-прежнему нужен
-        var udpService = ProtocolRegistry.CreateService("amneziawg", entry.Id, project.Exit!.Id);
-        udpService.ProtocolKey = "amneziawg";
+        var udpService = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry.Id, project.Exit!.Id);
+        udpService.ProtocolKey = ProtocolType.amneziawg;
         udpService.PublicPort = 51999;
         udpService.TargetPort = 51999;
 
@@ -826,20 +927,20 @@ internal static class Program
     {
         var project = BuildSampleProject();
 
-        var mtproto = project.Services.First(s => s.ProtocolKey == "mtproto");
-        var mtprotoProfile = ProtocolRegistry.Get("mtproto")
+        var mtproto = project.Services.First(s => s.ProtocolKey == ProtocolType.mtproto);
+        var mtprotoProfile = ProtocolRegistry.Get(ProtocolType.mtproto)
             .BuildClientProfile(ProtocolRegistry.CreateContext(project, mtproto));
         Check("Профиль MTProto: tg:// ссылка на узел A",
             mtprotoProfile.Contains("tg://proxy?server=203.0.113.10&port=443&secret=dd"));
 
-        var socks = project.Services.First(s => s.ProtocolKey == "socks5");
-        var socksProfile = ProtocolRegistry.Get("socks5")
+        var socks = project.Services.First(s => s.ProtocolKey == ProtocolType.socks5);
+        var socksProfile = ProtocolRegistry.Get(ProtocolType.socks5)
             .BuildClientProfile(ProtocolRegistry.CreateContext(project, socks));
         Check("Профиль SOCKS5: socks5:// с учёткой",
             socksProfile.Contains($"socks5://{socks.Setting("user")}:"));
 
-        var awg = project.Services.First(s => s.ProtocolKey == "amneziawg");
-        var awgProfile = ProtocolRegistry.Get("amneziawg")
+        var awg = project.Services.First(s => s.ProtocolKey == ProtocolType.amneziawg);
+        var awgProfile = ProtocolRegistry.Get(ProtocolType.amneziawg)
             .BuildClientProfile(ProtocolRegistry.CreateContext(project, awg));
         Check("Профиль AmneziaWG: Endpoint указывает на A",
             awgProfile.Contains("Endpoint = 203.0.113.10:51821"), awgProfile);
@@ -850,29 +951,29 @@ internal static class Program
     {
         var project = BuildSampleProject();
 
-        var mtproto = project.Services.First(s => s.ProtocolKey == "mtproto");
-        var mtprotoScript = ProtocolRegistry.Get("mtproto")
+        var mtproto = project.Services.First(s => s.ProtocolKey == ProtocolType.mtproto);
+        var mtprotoScript = ProtocolRegistry.Get(ProtocolType.mtproto)
             .BuildServerSetupScript(ProtocolRegistry.CreateContext(project, mtproto));
         Check("MTProto: docker run с параметризованным образом",
             mtprotoScript.Contains("docker run") && mtprotoScript.Contains("telegrammessenger/proxy:latest"));
         Check("MTProto: имя контейнера из настроек",
             mtprotoScript.Contains("--name doublehop-mtproto"), "container setting");
 
-        var socks = project.Services.First(s => s.ProtocolKey == "socks5");
-        var socksDocker = ProtocolRegistry.Get("socks5")
+        var socks = project.Services.First(s => s.ProtocolKey == ProtocolType.socks5);
+        var socksDocker = ProtocolRegistry.Get(ProtocolType.socks5)
             .BuildServerSetupScript(ProtocolRegistry.CreateContext(project, socks));
         Check("SOCKS5: по умолчанию Docker-образ", socksDocker.Contains("serjs/go-socks5-proxy:latest"), socksDocker);
         Check("SOCKS5: учётка передана в контейнер",
             socksDocker.Contains("-e PROXY_USER='") && socksDocker.Contains("-e PROXY_PASSWORD='"));
 
         socks.Set("docker", "false");
-        var socksNative = ProtocolRegistry.Get("socks5")
+        var socksNative = ProtocolRegistry.Get(ProtocolType.socks5)
             .BuildServerSetupScript(ProtocolRegistry.CreateContext(project, socks));
         Check("SOCKS5: переключение на 3proxy", socksNative.Contains("3proxy") && !socksNative.Contains("docker run"),
             socksNative);
         Check("SOCKS5: в нативном режиме есть конфиг с auth strong", socksNative.Contains("auth strong"));
 
-        var awg = project.Services.First(s => s.ProtocolKey == "amneziawg");
+        var awg = project.Services.First(s => s.ProtocolKey == ProtocolType.amneziawg);
 
         // S3/S4 по умолчанию не задаются (0) — строк в конфиге быть не должно
         var awgContextDefault = ProtocolRegistry.CreateContext(project, awg);
@@ -888,7 +989,7 @@ internal static class Program
         awg.Set("s4", "12");
         var awgContext = ProtocolRegistry.CreateContext(project, awg);
         var serverWithPadding = DoubleHop.Core.Protocols.Providers.AmneziaWgProvider.BuildServerInterface(awgContext);
-        var clientWithPadding = ProtocolRegistry.Get("amneziawg").BuildClientProfile(awgContext);
+        var clientWithPadding = ProtocolRegistry.Get(ProtocolType.amneziawg).BuildClientProfile(awgContext);
 
         Check("AmneziaWG: S3/S4 попали в серверный конфиг",
             serverWithPadding.Contains("S3 = 15") && serverWithPadding.Contains("S4 = 12"), serverWithPadding);
@@ -900,7 +1001,7 @@ internal static class Program
             serverWithPadding.IndexOf("S3 = 15", StringComparison.Ordinal) <
             serverWithPadding.IndexOf("H1 =", StringComparison.Ordinal), "");
         Check("AmneziaWG: характеристики показывают S3/S4",
-            ProtocolRegistry.Get("amneziawg").Characteristics(awgContext)
+            ProtocolRegistry.Get(ProtocolType.amneziawg).Characteristics(awgContext)
                 .Any(c => c.Contains("S3=15") && c.Contains("S4=12")), "");
 
         // Клиент может быть в другой подсети, чем сервер: MASQUERADE обязан покрывать обе,
@@ -908,7 +1009,7 @@ internal static class Program
         awg.Set("server_address", "10.66.66.1/24");
         awg.Set("client_address", "10.20.20.100/32");
         var splitContext = ProtocolRegistry.CreateContext(project, awg);
-        var splitScript = ((DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get("amneziawg"))
+        var splitScript = ((DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get(ProtocolType.amneziawg))
             .BuildHostPreparationScript(splitContext) ?? "";
         var awgProviderType = DoubleHop.Core.Protocols.Providers.AmneziaWgProvider.TunnelSubnets(splitContext);
 
@@ -916,7 +1017,7 @@ internal static class Program
             splitScript.Contains("10.66.66.0/24") && splitScript.Contains("10.20.20.0/24"), "");
         Check("AmneziaWG: подсети перечисляются без дублей", awgProviderType.Count == 2, "");
         Check("AmneziaWG: характеристики предупреждают о разных подсетях",
-            ProtocolRegistry.Get("amneziawg").Characteristics(splitContext)
+            ProtocolRegistry.Get(ProtocolType.amneziawg).Characteristics(splitContext)
                 .Any(c => c.Contains("другой подсети") && c.Contains("10.20.20.0/24")), "");
 
 
@@ -934,19 +1035,19 @@ internal static class Program
         // В сгенерированных скриптах не должно оставаться литеральных плейсхолдеров:
         // из-за порядка подстановок %EGRESS% внутри вставленного блока оставался как есть,
         // и правило MASQUERADE создавалось для несуществующего интерфейса.
-        var prepText = ((DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get("amneziawg"))
+        var prepText = ((DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get(ProtocolType.amneziawg))
             .BuildHostPreparationScript(splitContext) ?? "";
         Check("AmneziaWG: в скрипте подготовки нет литеральных плейсхолдеров",
             !prepText.Contains("%EGRESS%") && !prepText.Contains("%SUBNET%") && !prepText.Contains("%NAT_EXTRA%"), "");
         Check("AmneziaWG: в контейнер передаются подсети для маршрута",
-            (((DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get("amneziawg"))
+            (((DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get(ProtocolType.amneziawg))
                 .BuildComposeService(splitContext) ?? "").Contains("AWG_CLIENT_SUBNETS"), "");
 
 
         awg.Set("s3", "0");
         awg.Set("s4", "0");
 
-        var awgNative = ProtocolRegistry.Get("amneziawg")
+        var awgNative = ProtocolRegistry.Get(ProtocolType.amneziawg)
             .BuildServerSetupScript(ProtocolRegistry.CreateContext(project, awg));
         Check("AmneziaWG: по умолчанию awg-quick + systemd",
             awgNative.Contains("awg-quick@awg0") && !awgNative.Contains("docker run"), awgNative);
@@ -954,7 +1055,7 @@ internal static class Program
 
         awg.Set("docker", "true");
         awgContext = ProtocolRegistry.CreateContext(project, awg);
-        var awgProvider = (DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get("amneziawg");
+        var awgProvider = (DoubleHop.Core.Protocols.Providers.AmneziaWgProvider)ProtocolRegistry.Get(ProtocolType.amneziawg);
         var awgCompose = awgProvider.BuildComposeService(awgContext) ?? "";
         Check("AmneziaWG: compose-фрагмент с cap_add, tun и модулями",
             awgCompose.Contains("- NET_ADMIN") && awgCompose.Contains("/dev/net/tun") &&
@@ -1000,15 +1101,142 @@ internal static class Program
             png.Length.ToString());
     }
 
+    /// <summary>
+    /// Telegram Web Proxy: клиент приходит на домен, сертификат выпускается через :80.
+    /// Проверяем, что протокол попал в каталог, что ACME-порт пробрасывается узлом A
+    /// (HAProxy + ufw), что секреты уходят в .env и что без домена схема не пройдёт проверку.
+    /// </summary>
+    private static void WebProxy()
+    {
+        var project = BuildSampleProject();
+
+        var entry = project.Entry!;
+        var service = ProtocolRegistry.CreateService(ProtocolType.tgwebproxy, entry.Id, project.Exit!.Id);
+        service.PublicPort = 443;
+        service.TargetPort = 443;
+        service.Set("domain", "proxy.example.com");
+        project.Services.Add(service);
+
+        var context = ProtocolRegistry.CreateContext(project, service);
+        var provider = ProtocolRegistry.Get(ProtocolType.tgwebproxy);
+
+        Check("WebProxy: протокол зарегистрирован в каталоге",
+            ProtocolRegistry.TryGet(ProtocolType.tgwebproxy) is not null);
+        Check("WebProxy: секрет 32 hex сгенерирован", service.Setting("secret").Length == 32);
+        Check("WebProxy: проброс ACME-порта :80",
+            provider.ExtraPortForwards(context).Any(f => f.PublicPort == 80 && f.TargetPort == 80),
+            string.Join(", ", provider.ExtraPortForwards(context).Select(f => $"{f.PublicPort}->{f.TargetPort}")));
+
+        var compose = ComposeBuilder.BuildExitCompose(project);
+        Check("WebProxy: сервис описан в compose узла B",
+            compose.Contains("container_name: doublehop-tgwebproxy") && compose.Contains("network_mode: host"));
+        Check("WebProxy: сертификаты на томе, а не внутри контейнера",
+            compose.Contains(":/certs"));
+        Check("WebProxy: секрет не попал в compose (только через .env)",
+            compose.Contains("${TGWP_SECRET}") && !compose.Contains(service.Setting("secret")));
+
+        var env = ComposeBuilder.BuildExitEnv(project);
+        Check("WebProxy: .env содержит домен и секрет",
+            env.Contains("TGWP_DOMAIN=proxy.example.com") && env.Contains("TGWP_SECRET=" + service.Setting("secret")));
+
+        var haproxy = HaproxyConfigBuilder.Build(project, entry);
+        Check("WebProxy: HAProxy слушает :443 и :80 (ACME)",
+            haproxy.Contains("bind *:443") && haproxy.Contains("bind *:80"));
+
+        var plan = DoubleHop.Core.Orchestration.DeploymentPlanner.Build(project);
+        var entryFirewall = plan.Steps.First(s => s.Title.StartsWith("Узел A") && s.Title.Contains("фаервол")).Script;
+        var exitFirewall = plan.Steps.First(s => s.Title.StartsWith("Узел B") && s.Title.Contains("фаервол")).Script;
+
+        Check("WebProxy: фаервол A открывает 443 и 80",
+            entryFirewall.Contains("ufw allow 443/tcp") && entryFirewall.Contains("ufw allow 80/tcp"));
+        Check("WebProxy: фаервол B пускает 80 и 443 из туннеля",
+            exitFirewall.Contains("to any port 443 proto tcp") && exitFirewall.Contains("to any port 80 proto tcp"));
+
+        var artifacts = ShareLinks.Build(project, service);
+        Check("WebProxy: ссылка ведёт на домен, а не на IP",
+            artifacts.Any(a => a.Content.Contains("server=proxy.example.com")) &&
+            artifacts.All(a => !a.Content.Contains($"server={entry.PublicAddress}")),
+            string.Join(" | ", artifacts.Select(a => a.Content.Split('\n')[0])));
+        Check("WebProxy: ссылка в формате t.me/webproxy (как печатает сам контейнер)",
+            artifacts.Any(a => a.Content.StartsWith("https://t.me/webproxy?secret=", StringComparison.Ordinal)) &&
+            artifacts.Where(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Link &&
+                                 a.Content.StartsWith("http", StringComparison.Ordinal))
+                .All(a => a.HasQr && a.Content.Contains("server=proxy.example.com")),
+            string.Join(" | ", artifacts.Select(a => a.Content.Split('\n')[0])));
+        Check("WebProxy: профиль содержит домен и секрет",
+            provider.BuildClientProfile(context).Contains("t.me/webproxy?secret=") &&
+            provider.BuildClientProfile(context).Contains("server=proxy.example.com") &&
+            provider.BuildClientProfile(context).Contains(service.Setting("secret")));
+        Check("WebProxy: контейнер запускается от root (иначе нет доступа к каталогу сертификатов)",
+            provider.BuildComposeService(context)!.Contains("user: \"0:0\"") &&
+            provider.BuildServerSetupScript(context).Contains("--user 0:0"));
+
+        // сайт-призрак: свой каталог вместо встроенной заглушки образа
+        var siteDirectory = service.Setting("site_directory");
+
+        Check("WebProxy: свой сайт монтируется в контейнер (TGWP_SITE)",
+            siteDirectory.Length > 0 &&
+            provider.BuildComposeService(context)!.Contains($"{siteDirectory}:/site:ro") &&
+            provider.BuildComposeService(context)!.Contains("TGWP_SITE: /site") &&
+            provider.BuildServerSetupScript(context).Contains(":/site:ro") &&
+            provider.BuildServerSetupScript(context).Contains("TGWP_SITE=/site"),
+            siteDirectory);
+
+        var hostPrep = provider.BuildHostPreparationScript(context) ?? "";
+
+        Check("WebProxy: каталог сайта создаётся и получает заглушку index.html",
+            hostPrep.Contains(siteDirectory) && hostPrep.Contains("index.html"),
+            hostPrep.Replace("\n", " / "));
+
+        service.Set("site_directory", "");
+
+        Check("WebProxy: без каталога остаётся встроенная страница образа",
+            !provider.BuildComposeService(context)!.Contains("TGWP_SITE") &&
+            !(provider.BuildHostPreparationScript(context) ?? "").Contains("index.html"));
+
+        service.Set("site_directory", siteDirectory);
+
+        // без домена схема не должна разворачиваться
+        var broken = ProtocolRegistry.CreateService(ProtocolType.tgwebproxy, entry.Id, project.Exit.Id);
+        broken.PublicPort = 8443;
+        broken.TargetPort = 8443;
+        project.Services.Add(broken);
+
+        Check("WebProxy: без домена проверка схемы ругается",
+            DoubleHop.Core.Orchestration.ProjectValidator.Validate(project)
+                .Any(i => i.Title.Contains("домен", StringComparison.OrdinalIgnoreCase)),
+            string.Join(" | ", DoubleHop.Core.Orchestration.ProjectValidator.Validate(project)
+                .Where(i => i.Title.Contains("домен", StringComparison.OrdinalIgnoreCase)).Select(i => i.Title)));
+
+        // :80 занят другим сервисом — конфликт должен ловиться
+        var clash = ProtocolRegistry.CreateService(ProtocolType.mtproto, entry.Id, project.Exit.Id);
+        clash.PublicPort = 80;
+        clash.TargetPort = 8080;
+        project.Services.Add(clash);
+
+        Check("WebProxy: занятый ACME-порт ловится проверкой схемы",
+            DoubleHop.Core.Orchestration.ProjectValidator.Validate(project)
+                .Any(i => i.Title.Contains("Порт на узле A") && i.Detail.Contains("80/")));
+        project.Services.Remove(clash);
+        project.Services.Remove(broken);
+
+        // переименованный контейнер учитывается
+        service.Set("container", "doublehop-webproxy");
+        Check("WebProxy: своё имя контейнера уважается",
+            ComposeBuilder.ContainerName(service) == "doublehop-webproxy", ComposeBuilder.ContainerName(service));
+    }
+
     private static void ShareArtifacts()
     {
         var project = BuildSampleProject();
 
-        var mtproto = project.Services.First(s => s.ProtocolKey == "mtproto");
+        var mtproto = project.Services.First(s => s.ProtocolKey == ProtocolType.mtproto);
         var mtprotoLinks = DoubleHop.Core.Profiles.ShareLinks.Build(project, mtproto);
 
         Check("Ссылки MTProto: tg:// и t.me",
-            mtprotoLinks.Count(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Link) == 2);
+            mtprotoLinks.Count(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Link &&
+                                    (a.Content.StartsWith("tg://", StringComparison.Ordinal) ||
+                                     a.Content.Contains("t.me/proxy"))) == 2);
 
         var tg = mtprotoLinks[0].Content;
         Check("Ссылки MTProto: tg:// содержит узел A и secret dd",
@@ -1017,7 +1245,7 @@ internal static class Program
         Check("Ссылки MTProto: реквизиты без QR",
             mtprotoLinks.Any(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Note && !a.HasQr));
 
-        var awg = project.Services.First(s => s.ProtocolKey == "amneziawg");
+        var awg = project.Services.First(s => s.ProtocolKey == ProtocolType.amneziawg);
         var awgArtifacts = DoubleHop.Core.Profiles.ShareLinks.Build(project, awg);
         var conf = awgArtifacts.First(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Config);
 
@@ -1028,11 +1256,115 @@ internal static class Program
         Check("AmneziaWG: AllowedIPs весь трафик", conf.Content.Contains("AllowedIPs = 0.0.0.0/0, ::/0"));
         Check("AmneziaWG: QR строится для конфига", conf.HasQr && conf.QrPayload!.Length > 200);
 
-        var socks = project.Services.First(s => s.ProtocolKey == "socks5");
+        var socks = project.Services.First(s => s.ProtocolKey == ProtocolType.socks5);
         var socksLinks = DoubleHop.Core.Profiles.ShareLinks.Build(project, socks);
         Check("SOCKS5: ссылка socks5:// с учёткой",
             socksLinks[0].Content.StartsWith("socks5://", StringComparison.Ordinal) &&
             socksLinks[0].Content.Contains('@'));
+
+        // Туннель A ↔ B: окно «Ссылки и QR» отдаёт конфиги обеих сторон
+        var tunnel = project.Tunnels[0];
+        var tunnelArtifacts = DoubleHop.Core.Profiles.ShareLinks.BuildTunnel(project, tunnel);
+
+        var sideA = tunnelArtifacts.First(a => a.Title.EndsWith("сторона A", StringComparison.Ordinal));
+        var sideB = tunnelArtifacts.First(a => a.Title.EndsWith("сторона B", StringComparison.Ordinal));
+
+        Check("Туннель: сторона A — адрес, свой ключ и Endpoint на узел B",
+            sideA.Content.StartsWith("[Interface]") &&
+            sideA.Content.Contains($"Address = {tunnel.PeerA.Address}") &&
+            sideA.Content.Contains($"PrivateKey = {tunnel.PeerA.PrivateKey}") &&
+            sideA.Content.Contains($"Endpoint = {project.Exit!.PublicAddress}:{tunnel.ListenPort}"), sideA.Content);
+        Check("Туннель: сторона B — серверный порт и свой ключ",
+            sideB.Content.Contains($"ListenPort = {tunnel.ListenPort}") &&
+            sideB.Content.Contains($"PrivateKey = {tunnel.PeerB.PrivateKey}"), sideB.Content);
+        Check("Туннель: комментарии из конфигов убраны (QR короче)",
+            !sideA.Content.Contains('#') && !sideB.Content.Contains('#'));
+        Check("Туннель: QR строится для конфига стороны A",
+            sideA.HasQr && sideA.QrPayload!.Length > 150, sideA.QrPayload?.Length.ToString() ?? "нет");
+        Check("Туннель: есть реквизиты без QR",
+            tunnelArtifacts.Any(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Note && !a.HasQr));
+
+        var shortest = DoubleHop.Core.Profiles.ShareLinks.ShortestQrPayload(tunnelArtifacts);
+        Check("Туннель: мини-QR берёт самую короткую нагрузку",
+            shortest.Length > 0 && tunnelArtifacts.Where(a => a.HasQr).All(a => a.QrPayload!.Length >= shortest.Length),
+            shortest.Length.ToString());
+
+        VpnLinks(project);
+    }
+
+    /// <summary>
+    /// Ссылка vpn://&lt;base64&gt;: та же конфигурация одной строкой. Проверяем, что она
+    /// есть у каждого протокола и устройства, что base64 раскодируется обратно в профиль
+    /// и что внутри именно клиентская конфигурация, а не что-то ещё.
+    /// </summary>
+    private static void VpnLinks(VpnProject project)
+    {
+        var links = project.Services.ToDictionary(
+            service => service.ProtocolKey,
+            service => ShareLinks.Build(project, service).FirstOrDefault(a => VpnLink.LooksLikeLink(a.Content)));
+
+        Check("vpn://: ссылка есть у каждого протокола",
+            links.Values.All(link => link is not null), string.Join(", ", links.Where(p => p.Value is null).Select(p => p.Key)));
+
+        Check("vpn://: ссылка годится для QR",
+            links.Values.All(link => link is not null && link.HasQr && link.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Link));
+
+        Check("vpn://: в ссылке нет пробелов и переводов строк",
+            links.Values.All(link => link is not null && !link.Content.Any(char.IsWhiteSpace)));
+
+        Check("vpn://: MTProto раскодируется в tg://-ссылку",
+            VpnLink.TryDecode(links[ProtocolType.mtproto]?.Content, out var mtprotoProfile) &&
+            mtprotoProfile.Contains("tg://proxy?server=203.0.113.10"), mtprotoProfile);
+
+        Check("vpn://: AmneziaWG раскодируется в конфиг [Interface]",
+            VpnLink.TryDecode(links[ProtocolType.amneziawg]?.Content, out var awgProfile) &&
+            awgProfile.StartsWith("[Interface]", StringComparison.Ordinal), awgProfile);
+
+        Check("vpn://: конец строки ровно один и он перевод строки",
+            awgProfile.EndsWith('\n') && !awgProfile.EndsWith("\n\n", StringComparison.Ordinal));
+
+        // у каждого устройства AmneziaWG — своя ссылка со своим ключом
+        var awg = project.Services.First(s => s.ProtocolKey == ProtocolType.amneziawg);
+        var peers = ShareLinks.BuildPeers(project, awg);
+
+        var peerLinks = peers
+            .Select(p => p.Artifacts.FirstOrDefault(a => VpnLink.LooksLikeLink(a.Content))?.Content)
+            .ToList();
+
+        Check("vpn://: у каждого устройства своя ссылка",
+            peerLinks.Count > 0 && peerLinks.All(l => l is not null), $"устройств {peerLinks.Count}");
+        Check("vpn://: ссылки устройств различаются",
+            peerLinks.Count(l => l is not null) == peerLinks.Distinct().Count());
+
+        // в каждой ссылке лежит адрес именно этого устройства
+        var peerAddresses = peers.Select(p => p.Peer.Address).ToList();
+
+        var decoded = peerLinks
+            .Select(link => VpnLink.TryDecode(link, out var text) ? text : "")
+            .ToList();
+
+        Check("vpn://: ссылка каждого устройства содержит его адрес",
+            decoded.Count == peerAddresses.Count &&
+            decoded.Zip(peerAddresses).All(pair => pair.First.Contains($"Address = {pair.Second}")),
+            string.Join(" | ", decoded.Zip(peerAddresses).Select(p => $"{p.Second}: {(p.First.Contains($"Address = {p.Second}") ? "да" : "нет")}")));
+
+        // туннель A ↔ B: ссылка на конфиг стороны A
+        var tunnelArtifacts = ShareLinks.BuildTunnel(project, project.Tunnels[0]);
+        var tunnelLink = tunnelArtifacts.FirstOrDefault(a => VpnLink.LooksLikeLink(a.Content));
+
+        Check("vpn://: у туннеля есть ссылка на сторону A",
+            tunnelLink is not null && VpnLink.TryDecode(tunnelLink.Content, out var tunnelProfile) &&
+            tunnelProfile.Contains($"Address = {project.Tunnels[0].PeerA.Address}"), tunnelLink?.Content);
+
+        // кодирование-декодирование должно быть устойчивым
+        var sample = "[Interface]\r\nPrivateKey = abc\r\n";
+        Check("vpn://: кодирование и декодирование обратимы",
+            VpnLink.TryDecode(VpnLink.FromProfile(sample), out var roundTrip) &&
+            roundTrip == "[Interface]\nPrivateKey = abc\n", roundTrip.Replace("\n", "\\n"));
+
+        Check("vpn://: чужая строка не считается ссылкой",
+            !VpnLink.LooksLikeLink("tg://proxy?server=1.2.3.4") &&
+            !VpnLink.TryDecode("tg://proxy?server=1.2.3.4", out _));
     }
 
     private static void ComposeGeneration()
@@ -1083,17 +1415,19 @@ internal static class Program
         Check("План: туннель готовится на обоих узлах",
             plan.Steps.Count(s => s.Title.Contains("туннель «") && s.Title.Contains("(подготовка)")) == 2,
             string.Join(" | ", plan.Steps.Select(s => s.Title)));
-        Check("План: клиентский AWG поднимается на узле A",
-            plan.Steps.Any(s => s.Title.Contains("Узел A") && s.Title.Contains("AmneziaWG")), "");
-        Check("План: на узле B нет подготовки клиентского AWG",
-            !plan.Steps.Any(s => s.Title.StartsWith("Узел B") && s.Title.Contains("AmneziaWG")), "");
+        var awgName = ProtocolRegistry.DefinitionOf(ProtocolType.amneziawg).DisplayName;
 
-        var socks = project.Services.First(s => s.ProtocolKey == "socks5");
+        Check("План: клиентский AWG поднимается на узле A",
+            plan.Steps.Any(s => s.Title.Contains("Узел A") && s.Title.Contains(awgName)), "");
+        Check("План: на узле B нет подготовки клиентского AWG",
+            !plan.Steps.Any(s => s.Title.StartsWith("Узел B") && s.Title.Contains(awgName)), "");
+
+        var socks = project.Services.First(s => s.ProtocolKey == ProtocolType.socks5);
         Check("Compose: socks5 считается контейнерным", DoubleHop.Core.Config.ComposeBuilder.IsDocker(socks));
         socks.Set("docker", "false");
         Check("Compose: режим native уважается", !DoubleHop.Core.Config.ComposeBuilder.IsDocker(socks));
 
-        var awgService = project.Services.First(s => s.ProtocolKey == "amneziawg");
+        var awgService = project.Services.First(s => s.ProtocolKey == ProtocolType.amneziawg);
         Check("Compose: AmneziaWG по умолчанию контейнерный",
             DoubleHop.Core.Config.ComposeBuilder.IsDocker(awgService));
         awgService.Set("docker", "false");
@@ -1120,7 +1454,7 @@ internal static class Program
             AllowedIPs = 10.66.66.2/32
             """;
 
-        var stripped = ProtocolRegistry.Get("amneziawg");
+        var stripped = ProtocolRegistry.Get(ProtocolType.amneziawg);
         var result = DoubleHop.Core.Protocols.Providers.AmneziaWgProvider.StripAwgQuickDirectives(full);
 
         var noQuickDirectives = !result.Contains("Address") && !result.Contains("MTU") &&
@@ -1148,7 +1482,7 @@ internal static class Program
         Check("План: каждый сервис покрыт шагом",
             project.Services.Where(s => s.Enabled).All(s =>
                 plan.Steps.Any(step => step.Title.Contains($":{s.TargetPort}") ||
-                                       step.Title.Contains(s.ProtocolKey, StringComparison.OrdinalIgnoreCase))),
+                                       step.Title.Contains(s.ProtocolKey.ToString(), StringComparison.OrdinalIgnoreCase))),
             string.Join(" | ", plan.Steps.Select(s => s.Title)));
         Check("План: есть шаг фаервола для узла B",
             plan.Steps.Any(s => s.Title.Contains("фаервол")));

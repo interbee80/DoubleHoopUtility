@@ -5,9 +5,16 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>DoubleHop.App</RootNamespace>
     <AssemblyName>DoubleHop</AssemblyName>
-    <ApplicationIcon></ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\DoubleHop.Core\DoubleHop.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Remove="Themes\copy.png" />
+    <Resource Include="Themes\copy.png" />
+    <None Remove="Themes\delete.png" />
+    <Resource Include="Themes\delete.png" />
+    <None Remove="Themes\qr.png" />
+    <Resource Include="Themes\qr.png" />
   </ItemGroup>
 </Project>

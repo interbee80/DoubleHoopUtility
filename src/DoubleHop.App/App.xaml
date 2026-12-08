@@ -19,6 +19,7 @@
             <local:ChipsToTextConverter x:Key="ChipsText"/>
             <BooleanToVisibilityConverter x:Key="BoolToVis"/>
             <local:NullToVisCollapsedConverter x:Key="NullToVisCollapsed"/>
+            
         </ResourceDictionary>
     </Application.Resources>
 </Application>

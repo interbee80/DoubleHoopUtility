@@ -39,7 +39,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         AddProtocolCommand = new RelayCommand(p =>
         {
-            if (p is string key) AddService(key);
+            if (p is ProtocolType key) AddService(key);
         });
 
         SelectPeerCommand = new RelayCommand(p =>
@@ -85,6 +85,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private TunnelViewModel? _tunnel;
     public TunnelViewModel? Tunnel => _tunnel;
+
+    /// <summary>Туннели A ↔ B как элементы схемы (нужны окну «Ссылки и QR»).</summary>
+    public IReadOnlyList<TunnelViewModel> Tunnels => SchemeItems.OfType<TunnelViewModel>().ToArray();
 
     public IReadOnlyList<ProtocolDefinition> ProtocolCatalog => ProtocolRegistry.Definitions;
 
@@ -235,8 +238,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RefreshTopology();
     }
 
-    /// <summary>Заполняет проект демонстрационной схемой A/B с тремя протоколами.</summary>
-    public void SeedDemoProject()
+    /// <summary>
+    /// Заполняет проект демонстрационной схемой A/B с тремя протоколами.
+    /// </summary>
+    /// <param name="save">Сохранять проект в файл: проверкам интерфейса файл не нужен.</param>
+    public void SeedDemoProject(bool save = true)
     {
         var project = VpnProject.CreateDefault();
 
@@ -253,17 +259,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         project.Services.Clear();
 
-        var mtproto = ProtocolRegistry.CreateService("mtproto", entry.Id, exit.Id);
+        var mtproto = ProtocolRegistry.CreateService(ProtocolType.mtproto, entry.Id, exit.Id);
         mtproto.PublicPort = 443;
         mtproto.TargetPort = 443;
         project.Services.Add(mtproto);
 
-        var socks = ProtocolRegistry.CreateService("socks5", entry.Id, exit.Id);
+        var socks = ProtocolRegistry.CreateService(ProtocolType.socks5, entry.Id, exit.Id);
         socks.PublicPort = 1080;
         socks.TargetPort = 1080;
         project.Services.Add(socks);
 
-        var awg = ProtocolRegistry.CreateService("amneziawg", entry.Id, exit.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry.Id, exit.Id);
         awg.PublicPort = 51820;
         awg.TargetPort = 51820;
         project.Services.Add(awg);
@@ -271,7 +277,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Project = project;
         ReloadFromProject();
         RefreshTopology();
-        Save();
+
+        if (save) Save();
 
         AddLog(LogLevel.Success, "Демо-проект",
             "создана схема A(203.0.113.10) → B(198.51.100.20) с MTProto, SOCKS5 и AmneziaWG");
@@ -279,7 +286,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     // ---------- сервисы ----------
 
-    public ServiceViewModel AddService(string protocolKey)
+    public ServiceViewModel AddService(ProtocolType protocolKey)
     {
         var entry = Project.Entry!;
         var exit = Project.Exit!;
@@ -334,10 +341,43 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return vm;
     }
 
+    /// <summary>
+    /// Копия туннеля: параметры обфускации переносятся, но интерфейс, подсеть, порт
+    /// и ключи новые — иначе два туннеля не смогут работать на одних узлах.
+    /// </summary>
+    public TunnelViewModel DuplicateTunnel(TunnelViewModel source)
+    {
+        var index = Project.Tunnels.Count + 1;
+
+        var copy = source.Model.Clone();
+        copy.Name = $"{(string.IsNullOrWhiteSpace(source.Model.Name) ? "Туннель" : source.Model.Name)} (копия)";
+        copy.Interface = $"dhtun{index}";
+        copy.ListenPort = NextFreeTunnelPort();
+        copy.PeerA = new TunnelPeer { Address = $"10.{100 + index}.0.2/24" };
+        copy.PeerB = new TunnelPeer { Address = $"10.{100 + index}.0.1/24" };
+        copy.EnsureSecrets();
+
+        Project.Tunnels.Add(copy);
+
+        var vm = new TunnelViewModel(copy, OnTunnelChanged);
+        var insertAt = SchemeItems.IndexOf(source);
+        SchemeItems.Insert(insertAt >= 0 ? insertAt + 1 : SchemeItems.Count, vm);
+
+        SelectedItem = vm;
+        Save();
+        RefreshTopology();
+
+        AddLog(LogLevel.Success, "Туннель скопирован",
+            $"{source.Name} → {copy.Name}: интерфейс {copy.Interface}, {copy.PeerB.Address}, порт {copy.ListenPort}");
+
+        return vm;
+    }
     /// <summary>Убирает туннель; последний удалить нельзя — схема без туннеля не работает.</summary>
     public void RemoveTunnel(TunnelViewModel? tunnel)
     {
         if (tunnel is null || Project.Tunnels.Count <= 1) return;
+
+        var wasSelected = ReferenceEquals(SelectedItem, tunnel);
 
         Project.Tunnels.Remove(tunnel.Model);
         SchemeItems.Remove(tunnel);
@@ -345,7 +385,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         foreach (var service in Project.Services.Where(s => s.TunnelId == tunnel.Id))
             service.TunnelId = Project.Tunnels[0].Id;
 
-        SelectedItem = SchemeItems.FirstOrDefault();
+        // выбор уводим только с удалённого туннеля: копия соседнего его не трогает
+        if (wasSelected) SelectedItem = SchemeItems.FirstOrDefault();
         Save();
         RefreshTopology();
 
@@ -387,7 +428,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         // Туннельный протокол нельзя копировать «как есть»: два одинаковых контейнера и
         // интерфейса на одном узле — это один хоп, а не два. Копии даём своё имя,
         // свой интерфейс, свою подсеть и свой порт.
-        if (copy.ProtocolKey == "amneziawg")
+        if (copy.ProtocolKey == ProtocolType.amneziawg)
             MakeTunnelCopyDistinct(copy, source.Model.ProtocolKey);
 
         Project.Services.Add(copy);
@@ -419,7 +460,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     /// Делает копию туннельного протокола самостоятельным хопом: уникальные контейнер,
     /// имя интерфейса, подсеть туннеля и порт назначения на узле B.
     /// </summary>
-    private void MakeTunnelCopyDistinct(PublishedService copy, string protocolKey)
+    private void MakeTunnelCopyDistinct(PublishedService copy, ProtocolType protocolKey)
     {
         var others = Project.Services
             .Where(s => !ReferenceEquals(s, copy) && s.ProtocolKey == protocolKey)
@@ -865,23 +906,37 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         AddLog(LogLevel.Info, "SSH-ключ", $"публичный ключ: {publicKey[..Math.Min(48, publicKey.Length)]}...");
+        AddLog(LogLevel.Info, $"SSH-ключ {node.Name}",
+            $"ставим ключ: {SshTransportFactory.Describe(node.Model)}");
+
+        StatusText = $"установка ключа на {node.Name}...";
         var result = await SshSession.InstallPublicKeyAsync(node.Model, publicKey);
 
-        if (result.Success)
+        // по ходу подключения мог запинниться host key — показываем его в свойствах узла
+        node.Reload();
+
+        if (result.Success && result.Combined.Contains("KEY_INSTALLED", StringComparison.Ordinal))
         {
             node.PrivateKeyPath = keyPath!;
             node.AuthByKey = true;
             node.Reload();
+            Save();
+
             AddLog(LogLevel.Success, "SSH-ключ",
                 $"ключ установлен на {node.Name}. Аутентификация переключена на ключ ({keyPath}).");
-        }
-        else
-        {
-            AddLog(LogLevel.Error, "SSH-ключ", result.Combined);
+            StatusText = $"ключ установлен на {node.Name}";
 
-            if (SshErrorHints.Explain(result.Combined) is { } keyHint)
-                AddLog(LogLevel.Warning, "SSH-ключ: подсказка", keyHint);
+            return;
         }
+
+        AddLog(LogLevel.Error, "SSH-ключ", result.Success
+            ? "команда прошла, но подтверждения установки нет: " + result.Combined
+            : result.Combined);
+
+        if (SshErrorHints.Explain(result.Combined) is { } keyHint)
+            AddLog(LogLevel.Warning, "SSH-ключ: подсказка", keyHint);
+
+        StatusText = $"ключ на {node.Name} установить не удалось";
     }
 
     public async Task RunOnNodeAsync(NodeViewModel node, string command, TimeSpan? timeout = null)

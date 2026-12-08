@@ -12,7 +12,9 @@ public static class ProtocolRegistry
     {
         new AmneziaWgProvider(),
         new MtProtoProvider(),
-        new Socks5Provider()
+        new TgWebProxyProvider(),
+        new Socks5Provider(),
+        new VlessRealityProvider()
     };
 
     public static IReadOnlyList<IProtocolProvider> Providers => Registered;
@@ -20,16 +22,16 @@ public static class ProtocolRegistry
     public static IReadOnlyList<ProtocolDefinition> Definitions =>
         Registered.Select(p => p.Definition).ToList();
 
-    public static IProtocolProvider? TryGet(string? key) =>
-        Registered.FirstOrDefault(p => string.Equals(p.Definition.Key, key, StringComparison.OrdinalIgnoreCase));
+    public static IProtocolProvider? TryGet(ProtocolType? key) =>
+        Registered.FirstOrDefault(p => p.Definition.Key == key);
 
-    public static IProtocolProvider Get(string key) =>
+    public static IProtocolProvider Get(ProtocolType key) =>
         TryGet(key) ?? throw new KeyNotFoundException($"Протокол '{key}' не зарегистрирован.");
 
-    public static ProtocolDefinition DefinitionOf(string key) => Get(key).Definition;
+    public static ProtocolDefinition DefinitionOf(ProtocolType key) => Get(key).Definition;
 
     /// <summary>Создаёт сервис с дефолтными портами и сгенерированными секретами.</summary>
-    public static PublishedService CreateService(string protocolKey, Guid entryNodeId, Guid exitNodeId)
+    public static PublishedService CreateService(ProtocolType protocolKey, Guid entryNodeId, Guid exitNodeId)
     {
         var provider = Get(protocolKey);
         var definition = provider.Definition;
@@ -56,7 +58,7 @@ public static class ProtocolRegistry
 
         // Миграция: раньше у AmneziaWG по умолчанию был несуществующий образ,
         // и это значение успело сохраниться в проектах.
-        if (string.Equals(service.ProtocolKey, "amneziawg", StringComparison.OrdinalIgnoreCase))
+        if (service.ProtocolKey == ProtocolType.amneziawg)
         {
             var image = service.Setting("image");
             if (image is "amneziawg/amneziawg:latest" or "amneziawg/amneziawg")

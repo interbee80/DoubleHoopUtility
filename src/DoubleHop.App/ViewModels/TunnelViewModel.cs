@@ -62,6 +62,7 @@ public sealed class TunnelViewModel : ObservableObject
             Model.Enabled = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(Summary));
+            OnPropertyChanged(nameof(StateText));
             _changed();
         }
     }
@@ -173,8 +174,15 @@ public sealed class TunnelViewModel : ObservableObject
     public string Subnet => Model.Subnet;
     public string PeerBHost => Model.PeerBHost;
 
+    /// <summary>
+    /// Вторая строка карточки: адрес стороны B, MTU и порт туннеля. Состояние вынесено
+    /// в <see cref="StateText"/> — у протокола карточка устроена так же.
+    /// </summary>
     public string Summary =>
-        $"{(Model.Enabled ? "активен" : "выключен")} · {Model.PeerB.Address} · MTU {Model.Mtu} · порт {Model.ListenPort}";
+        $"{Model.PeerB.Address} · MTU {Model.Mtu} · порт {Model.ListenPort}";
+
+    /// <summary>Третья строка карточки: включён туннель или нет.</summary>
+    public string StateText => Model.Enabled ? "активен" : "выключен";
 
     /// <summary>Характеристики для панели (и подсказка в списке).</summary>
     public IReadOnlyList<string> Characteristics => new[]

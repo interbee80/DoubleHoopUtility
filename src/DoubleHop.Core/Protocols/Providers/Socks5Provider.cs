@@ -15,7 +15,7 @@ public sealed class Socks5Provider : IProtocolProvider
 
     public ProtocolDefinition Definition { get; } = new()
     {
-        Key = "socks5",
+        Key = ProtocolType.socks5,
         DisplayName = "SOCKS5",
         ShortName = "SOCKS5",
         Transport = ProtocolTransport.Tcp,

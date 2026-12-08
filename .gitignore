@@ -4,6 +4,7 @@ obj/
 *.suo
 .vs/
 data/
+temp/
 artifacts/
 .idea/
 

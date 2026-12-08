@@ -8,7 +8,7 @@ public sealed class MtProtoProvider : IProtocolProvider
 {
     public ProtocolDefinition Definition { get; } = new()
     {
-        Key = "mtproto",
+        Key = ProtocolType.mtproto,
         DisplayName = "MTProto Proxy",
         ShortName = "MTProto",
         Transport = ProtocolTransport.Tcp,

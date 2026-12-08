@@ -157,7 +157,7 @@ public sealed class ServiceViewModel : ObservableObject
     public ObservableCollection<AwgPeerViewModel> Peers { get; } = new();
 
     /// <summary>Секция «Пиры» показывается только у AmneziaWG.</summary>
-    public bool SupportsPeers => Model.ProtocolKey.Equals("amneziawg", StringComparison.OrdinalIgnoreCase);
+    public bool SupportsPeers => Model.ProtocolKey == ProtocolType.amneziawg;
 
     public AwgPeerViewModel? SelectedPeer { get; set; }
 

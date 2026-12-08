@@ -64,168 +64,31 @@
                     <TextBlock DockPanel.Dock="Top" Text="СХЕМА" Style="{StaticResource SectionTitle}"/>
 
                     <StackPanel DockPanel.Dock="Bottom">
-                        <TextBlock Text="ДОБАВИТЬ ПРОТОКОЛ" Style="{StaticResource Caption}"/>
+                        <!-- Протоколы и туннель добавляются одинаковыми кнопками одного каталога -->
+                        <TextBlock Text="ДОБАВИТЬ В СХЕМУ" Style="{StaticResource Caption}"/>
                         <ItemsControl ItemsSource="{Binding ProtocolCatalog}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Button Content="{Binding DisplayName}"
+                                            Style="{StaticResource CatalogButton}"
                                             Command="{Binding DataContext.AddProtocolCommand,
                                                       RelativeSource={RelativeSource AncestorType=Window}}"
                                             CommandParameter="{Binding Key}"
-                                            HorizontalContentAlignment="Left" Margin="0,0,0,5" Padding="10,7"
                                             ToolTip="{Binding Summary}"/>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <Button Content="Удалить выбранный протокол" Click="OnDeleteServiceClick"
-                                Style="{StaticResource GhostButton}" Margin="0,6,0,0"/>
+
+                        <Button Content="Туннель A ↔ B" Style="{StaticResource CatalogButton}"
+                                Click="OnAddTunnelClick"
+                                ToolTip="Ещё один туннель A ↔ B: свой интерфейс, подсеть, порт и ключи"/>
+
                         <Button Content="Заполнить демо-данными" Click="OnSeedDemoClick"
                                 Style="{StaticResource GhostButton}" Margin="0,6,0,0"/>
-
-                        <TextBlock Text="ТУННЕЛИ A ↔ B" Style="{StaticResource Caption}"/>
-                        <StackPanel Orientation="Horizontal">
-                            <Button Content="Добавить туннель" Padding="8,2" FontSize="10.5" Margin="0,0,4,0"
-                                    Click="OnAddTunnelClick"
-                                    ToolTip="Ещё один туннель A ↔ B: свой интерфейс, подсеть и порт"/>
-                            <Button Content="Удалить" Padding="8,2" FontSize="10.5"
-                                    Click="OnRemoveTunnelClick"
-                                    ToolTip="Удалить выбранный туннель (последний удалить нельзя)"/>
-                        </StackPanel>
                     </StackPanel>
 
-                    <!-- Единый список: узлы и протоколы, один селект -->
-                    <ListBox x:Name="SchemeList"
-                             ItemsSource="{Binding SchemeItems}"
-                             SelectedItem="{Binding SelectedItem, Mode=TwoWay}">
-                        <ListBox.ContextMenu>
-                            <ContextMenu>
-                                <MenuItem Header="Копировать протокол" Click="OnDuplicateProtocolClick"
-                                          InputGestureText="Ctrl+D"
-                                          ToolTip="Создать копию выбранного протокола: свой порт, свои ключи, свой интерфейс"/>
-                                <Separator/>
-                                <MenuItem Header="Ссылки и QR" Click="OnShareSelectedClick"/>
-                                <MenuItem Header="Проверить по SSH" Click="OnVerifySelectedClick"/>
-                                <Separator/>
-                                <MenuItem Header="Удалить протокол" Click="OnDeleteServiceClick"/>
-                            </ContextMenu>
-                        </ListBox.ContextMenu>
-                        <ListBox.Resources>
-                            <DataTemplate DataType="{x:Type vm:TunnelViewModel}">
-                                <Border x:Name="Card" Style="{StaticResource CardBorder}" Padding="10,8" Margin="0,0,0,5">
-                                    <DockPanel>
-                                        <Border Style="{StaticResource CardAccentBar}" Background="{StaticResource AccentBrush}"/>
-                                        <StackPanel>
-                                            <DockPanel>
-                                                <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                                                         Fill="{Binding Enabled, Converter={StaticResource BoolToAccentBrush}}"/>
-                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Margin="8,0,0,0"/>
-                                                <TextBlock Text="туннель" DockPanel.Dock="Right" HorizontalAlignment="Right"
-                                                           FontSize="10" Foreground="{StaticResource TextDimBrush}"/>
-                                            </DockPanel>
-                                            <TextBlock Text="{Binding Summary}" FontSize="10.5"
-                                                       Foreground="{StaticResource TextMutedBrush}" Margin="16,3,0,0"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                </Border>
-                                <DataTemplate.Triggers>
-                                    <DataTrigger Value="True"
-                                                 Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}">
-                                        <Setter TargetName="Card" Property="Background" Value="{StaticResource CardActiveBrush}"/>
-                                        <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
-                                        <Setter TargetName="Card" Property="BorderThickness" Value="2"/>
-                                    </DataTrigger>
-                                </DataTemplate.Triggers>
-                            </DataTemplate>
-
-                            <DataTemplate DataType="{x:Type vm:NodeViewModel}">
-                                <Border x:Name="Card" Style="{StaticResource CardBorder}" Padding="10,8" Margin="0,0,0,5">
-                                    <StackPanel>
-                                        <DockPanel>
-                                            <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                                                     Fill="{Binding Health, Converter={StaticResource HealthBrush}}"/>
-                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Margin="8,0,0,0"/>
-                                            <TextBlock Text="узел" DockPanel.Dock="Right" HorizontalAlignment="Right"
-                                                       FontSize="10" Foreground="{StaticResource TextDimBrush}"/>
-                                        </DockPanel>
-                                        <TextBlock Text="{Binding Summary}" FontSize="11"
-                                                   Foreground="{StaticResource TextMutedBrush}" Margin="16,3,0,0"/>
-                                    </StackPanel>
-                                </Border>
-                                <DataTemplate.Triggers>
-                                    <DataTrigger Value="True"
-                                                 Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}">
-                                        <Setter TargetName="Card" Property="Background" Value="{StaticResource CardActiveBrush}"/>
-                                        <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
-                                        <Setter TargetName="Card" Property="BorderThickness" Value="2"/>
-                                    </DataTrigger>
-                                </DataTemplate.Triggers>
-                            </DataTemplate>
-
-                            <DataTemplate DataType="{x:Type vm:ServiceViewModel}">
-                                <Border x:Name="Card" Style="{StaticResource CardBorder}" Padding="10,8" Margin="0,0,0,5">
-                                    <StackPanel>
-                                        <DockPanel>
-                                            <Border Style="{StaticResource CardAccentBar}" Background="{Binding AccentBrush}"/>
-                                            <StackPanel>
-                                                <DockPanel>
-                                                    <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                                                             Fill="{Binding Health, Converter={StaticResource HealthBrush}}"/>
-                                                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" Margin="8,0,0,0"/>
-                                                    <TextBlock Text="протокол" DockPanel.Dock="Right" HorizontalAlignment="Right"
-                                                               FontSize="10" Foreground="{StaticResource TextDimBrush}"/>
-                                                </DockPanel>
-                                                <TextBlock Text="{Binding PortLine}" FontSize="10.5"
-                                                           Foreground="{StaticResource TextMutedBrush}" Margin="16,3,0,0"/>
-                                                <TextBlock Text="{Binding StateText}" FontSize="10.5"
-                                                           Foreground="{Binding Health, Converter={StaticResource HealthBrush}}"
-                                                           Margin="16,2,0,0"/>
-                                            </StackPanel>
-                                        </DockPanel>
-
-                                        <!-- Пиры — внутри карточки протокола, в том же списке -->
-                                        <ItemsControl ItemsSource="{Binding Peers}" Margin="22,6,0,0"
-                                                      Visibility="{Binding SupportsPeers, Converter={StaticResource BoolToVis}}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <Button HorizontalContentAlignment="Stretch" Padding="6,4" Margin="0,0,0,3"
-                                                            Background="{StaticResource SurfaceBrush}"
-                                                            BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1"
-                                                            Command="{Binding DataContext.SelectPeerCommand,
-                                                                      RelativeSource={RelativeSource AncestorType=Window}}"
-                                                            CommandParameter="{Binding}"
-                                                            ToolTip="{Binding PublicKey}">
-                                                        <DockPanel>
-                                                            <Ellipse Width="6" Height="6" VerticalAlignment="Center"
-                                                                     Fill="{Binding Enabled, Converter={StaticResource BoolToAccentBrush}}"/>
-                                                            <TextBlock Text="{Binding Title}" FontSize="10.5" Margin="6,0,0,0"/>
-                                                            <TextBlock Text="{Binding Address}" DockPanel.Dock="Right"
-                                                                       HorizontalAlignment="Right" FontSize="10"
-                                                                       Foreground="{StaticResource TextMutedBrush}"/>
-                                                        </DockPanel>
-                                                    </Button>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-
-                                        <Button Content="Добавить устройство" HorizontalAlignment="Left" Padding="8,2"
-                                                FontSize="10" Margin="22,2,0,0"
-                                                Background="Transparent" BorderBrush="{StaticResource EdgeBrush}"
-                                                Click="OnAddPeerToServiceClick"
-                                                Visibility="{Binding SupportsPeers, Converter={StaticResource BoolToVis}}"
-                                                ToolTip="Прикрепить к интерфейсу ещё одно устройство"/>
-                                    </StackPanel>
-                                </Border>
-                                <DataTemplate.Triggers>
-                                    <DataTrigger Value="True"
-                                                 Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}">
-                                        <Setter TargetName="Card" Property="Background" Value="{StaticResource CardActiveBrush}"/>
-                                        <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
-                                        <Setter TargetName="Card" Property="BorderThickness" Value="2"/>
-                                    </DataTrigger>
-                                </DataTemplate.Triggers>
-                            </DataTemplate>
-                        </ListBox.Resources>
-                    </ListBox>
+                    <!-- Единый список: узлы, туннели и протоколы, один селект -->
+                    <views:SchemeListView x:Name="Scheme"/>
                 </DockPanel>
             </Border>
 

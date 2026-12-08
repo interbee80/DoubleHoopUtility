@@ -20,7 +20,7 @@ public sealed record SettingField(
 /// <summary>Статическое описание протокола в каталоге.</summary>
 public sealed record ProtocolDefinition
 {
-    public required string Key { get; init; }
+    public required ProtocolType Key { get; init; }
     public required string DisplayName { get; init; }
     public required string ShortName { get; init; }
     public required ProtocolTransport Transport { get; init; }

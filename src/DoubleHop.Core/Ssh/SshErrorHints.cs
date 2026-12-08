@@ -24,6 +24,14 @@ public static class SshErrorHints
                    "или нажмите «Перегенерировать», чтобы вернуть значение по умолчанию.";
         }
 
+        if (text.Contains("tofu не пройден") || text.Contains("не удалось получить host key"))
+        {
+            return "Не удалось получить host key узла, поэтому подключение отклонено. " +
+                   "Повторите «Проверить SSH»: отпечаток запрашивается несколькими способами " +
+                   "(ssh-keyscan, рукопожатие ssh, диагностика plink). Если узел новый и вы ему " +
+                   "доверяете, включите «Разрешить неизвестный host key».";
+        }
+
         if (text.Contains("host key not in manually configured list") ||
             text.Contains("host key verification failed"))
         {
