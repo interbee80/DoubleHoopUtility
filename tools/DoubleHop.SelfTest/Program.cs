@@ -156,7 +156,8 @@ internal static class Program
 
         var plan = DoubleHop.Core.Orchestration.DeploymentPlanner.Build(project);
         Check("VLESS: подготовка конфига есть в плане узла B",
-            plan.Steps.Any(s => s.Title.Contains(nameof(ProtocolType.vless)) && s.Title.Contains("подготовка")),
+            plan.Steps.Any(s => s.Title.Contains(ProtocolRegistry.DefinitionOf(ProtocolType.vless).DisplayName) &&
+                                s.Title.Contains("подготовка")),
             string.Join(" | ", plan.Steps.Select(s => s.Title)));
     }
 
@@ -1156,11 +1157,44 @@ internal static class Program
             artifacts.Any(a => a.Content.Contains("server=proxy.example.com")) &&
             artifacts.All(a => !a.Content.Contains($"server={entry.PublicAddress}")),
             string.Join(" | ", artifacts.Select(a => a.Content.Split('\n')[0])));
-        Check("WebProxy: есть tg:// и t.me ссылки и QR к ним",
-            artifacts.Count(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Link && a.HasQr) >= 2);
-        Check("WebProxy: ссылка содержит домен и секрет в профиле",
-            provider.BuildClientProfile(context).Contains("tg://proxy?server=proxy.example.com") &&
+        Check("WebProxy: ссылка в формате t.me/webproxy (как печатает сам контейнер)",
+            artifacts.Any(a => a.Content.StartsWith("https://t.me/webproxy?secret=", StringComparison.Ordinal)) &&
+            artifacts.Where(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Link &&
+                                 a.Content.StartsWith("http", StringComparison.Ordinal))
+                .All(a => a.HasQr && a.Content.Contains("server=proxy.example.com")),
+            string.Join(" | ", artifacts.Select(a => a.Content.Split('\n')[0])));
+        Check("WebProxy: профиль содержит домен и секрет",
+            provider.BuildClientProfile(context).Contains("t.me/webproxy?secret=") &&
+            provider.BuildClientProfile(context).Contains("server=proxy.example.com") &&
             provider.BuildClientProfile(context).Contains(service.Setting("secret")));
+        Check("WebProxy: контейнер запускается от root (иначе нет доступа к каталогу сертификатов)",
+            provider.BuildComposeService(context)!.Contains("user: \"0:0\"") &&
+            provider.BuildServerSetupScript(context).Contains("--user 0:0"));
+
+        // сайт-призрак: свой каталог вместо встроенной заглушки образа
+        var siteDirectory = service.Setting("site_directory");
+
+        Check("WebProxy: свой сайт монтируется в контейнер (TGWP_SITE)",
+            siteDirectory.Length > 0 &&
+            provider.BuildComposeService(context)!.Contains($"{siteDirectory}:/site:ro") &&
+            provider.BuildComposeService(context)!.Contains("TGWP_SITE: /site") &&
+            provider.BuildServerSetupScript(context).Contains(":/site:ro") &&
+            provider.BuildServerSetupScript(context).Contains("TGWP_SITE=/site"),
+            siteDirectory);
+
+        var hostPrep = provider.BuildHostPreparationScript(context) ?? "";
+
+        Check("WebProxy: каталог сайта создаётся и получает заглушку index.html",
+            hostPrep.Contains(siteDirectory) && hostPrep.Contains("index.html"),
+            hostPrep.Replace("\n", " / "));
+
+        service.Set("site_directory", "");
+
+        Check("WebProxy: без каталога остаётся встроенная страница образа",
+            !provider.BuildComposeService(context)!.Contains("TGWP_SITE") &&
+            !(provider.BuildHostPreparationScript(context) ?? "").Contains("index.html"));
+
+        service.Set("site_directory", siteDirectory);
 
         // без домена схема не должна разворачиваться
         var broken = ProtocolRegistry.CreateService(ProtocolType.tgwebproxy, entry.Id, project.Exit.Id);
@@ -1381,10 +1415,12 @@ internal static class Program
         Check("План: туннель готовится на обоих узлах",
             plan.Steps.Count(s => s.Title.Contains("туннель «") && s.Title.Contains("(подготовка)")) == 2,
             string.Join(" | ", plan.Steps.Select(s => s.Title)));
+        var awgName = ProtocolRegistry.DefinitionOf(ProtocolType.amneziawg).DisplayName;
+
         Check("План: клиентский AWG поднимается на узле A",
-            plan.Steps.Any(s => s.Title.Contains("Узел A") && s.Title.Contains(nameof(ProtocolType.amneziawg))), "");
+            plan.Steps.Any(s => s.Title.Contains("Узел A") && s.Title.Contains(awgName)), "");
         Check("План: на узле B нет подготовки клиентского AWG",
-            !plan.Steps.Any(s => s.Title.StartsWith("Узел B") && s.Title.Contains(nameof(ProtocolType.amneziawg))), "");
+            !plan.Steps.Any(s => s.Title.StartsWith("Узел B") && s.Title.Contains(awgName)), "");
 
         var socks = project.Services.First(s => s.ProtocolKey == ProtocolType.socks5);
         Check("Compose: socks5 считается контейнерным", DoubleHop.Core.Config.ComposeBuilder.IsDocker(socks));

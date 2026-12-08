@@ -180,8 +180,9 @@ public static class ShareLinks
         var secret = DoubleHop.Core.Protocols.Providers.TgWebProxyProvider.SecretArg(context);
         var domain = context.S("domain").Trim();
 
-        var tg = $"tg://proxy?server={host}&port={context.PublicPort}&secret={secret}";
-        var web = $"https://t.me/proxy?server={host}&port={context.PublicPort}&secret={secret}";
+        // ровно такую ссылку печатает сам контейнер: Telegram открывает её и настраивает
+        // прокси в режиме WEB
+        var link = $"https://t.me/webproxy?secret={secret}&server={host}";
 
         var details = $"""
             Домен:    {(domain.Length > 0 ? domain : "не задан")}
@@ -189,17 +190,20 @@ public static class ShareLinks
             Порт:     {context.PublicPort} (плюс :80 для ACME)
             Секрет:   {secret}
             Внутри:   {context.Exit.Name}:{context.TargetPort}
+
+            Telegram Desktop → Settings → Advanced → Connection type → Add proxy → WEB
+              Web proxy hostname: {host}
+              Port:               {context.PublicPort}
+              Secret:             {secret}
             """;
 
         return new List<ShareArtifact>
         {
-            new("Web Proxy (tg://)", ShareArtifactKind.Link, tg,
-                "Открывается в Telegram. Подключение идёт к домену, поэтому A-запись домена " +
-                "должна указывать на узел A."),
-            new("Web Proxy (t.me)", ShareArtifactKind.Link, web,
-                "Веб-ссылка на тот же прокси — удобно пересылать."),
+            new("Web Proxy (t.me)", ShareArtifactKind.Link, link,
+                "Открывается в Telegram и настраивает прокси в режиме WEB. Подключение идёт " +
+                "к домену, поэтому A-запись домена должна указывать на узел A."),
             new("Web Proxy: реквизиты", ShareArtifactKind.Note, details,
-                "Для ручного ввода в Telegram Desktop: домен, порт и секрет.")
+                "Для ручного ввода в Telegram Desktop (тип прокси — WEB).")
         };
     }
 

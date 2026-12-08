@@ -1,3 +1,5 @@
+using System.Runtime.Serialization;
+
 namespace DoubleHop.Core.Models;
 
 /// <summary>Роль узла в схеме DOUBLE_HOP: A — точка входа (публичная), B — выход.</summary>
@@ -53,9 +55,14 @@ public enum SettingFieldKind
 
 public enum ProtocolType
 {
+    [EnumMember(Value ="Telegram MTProto")]
     mtproto,
+    [EnumMember(Value ="Telegram WebProxy")]
     tgwebproxy,
+    [EnumMember(Value ="V-LESS")]
     vless,
+    [EnumMember(Value ="Amnezia WG")]
     amneziawg,
+    [EnumMember(Value ="SOCK 5")]
     socks5,
 }

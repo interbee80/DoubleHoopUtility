@@ -5,7 +5,6 @@
     <UseWPF>true</UseWPF>
     <RootNamespace>DoubleHop.App</RootNamespace>
     <AssemblyName>DoubleHop</AssemblyName>
-    <ApplicationIcon></ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\DoubleHop.Core\DoubleHop.Core.csproj" />

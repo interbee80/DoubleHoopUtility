@@ -18,6 +18,7 @@ public sealed class TgWebProxyProvider : IProtocolProvider
     public const string DefaultImage = "powernic/tgwebproxy:latest";
     public const string DefaultContainer = "doublehop-tgwebproxy";
     public const string DefaultCertDirectory = "/opt/doublehop/tgwebproxy/certs";
+    public const string DefaultSiteDirectory = "/opt/doublehop/tgwebproxy/site";
 
     /// <summary>Порт ACME-челленджа: его обязан пробросить узел A, иначе сертификата не будет.</summary>
     public const int AcmePort = 80;
@@ -50,7 +51,11 @@ public sealed class TgWebProxyProvider : IProtocolProvider
             new SettingField("container", "Имя контейнера", SettingFieldKind.Text, DefaultContainer),
             new SettingField("cert_directory", "Каталог сертификатов на узле B", SettingFieldKind.Text,
                 DefaultCertDirectory,
-                Hint: "Сертификаты Let's Encrypt переживают пересоздание контейнера")
+                Hint: "Сертификаты Let's Encrypt переживают пересоздание контейнера"),
+            new SettingField("site_directory", "Каталог сайта-призрака на узле B", SettingFieldKind.Text,
+                DefaultSiteDirectory,
+                Hint: "Прокси отдаёт как обычный сайт содержимое этого каталога (index.html и файлы). " +
+                      "Пусто — встроенная страница-заглушка образа «Service status»")
         }
     };
 
@@ -87,6 +92,19 @@ public sealed class TgWebProxyProvider : IProtocolProvider
     public static string DirectoryOf(ProtocolContext context) =>
         string.IsNullOrWhiteSpace(context.S("cert_directory")) ? DefaultCertDirectory : context.S("cert_directory");
 
+    /// <summary>
+    /// Каталог сайта-призрака на узле B. Пустое значение — прокси отдаёт встроенную
+    /// страницу-заглушку образа (в бинарь она вкомпилирована, файла в файловой системе нет).
+    /// Читаем настройку напрямую: через <c>context.S</c> пустое значение подменилось бы
+    /// значением по умолчанию, и выключить свой сайт было бы нельзя.
+    /// </summary>
+    public static string SiteDirectoryOf(ProtocolContext context) =>
+        context.Service.Settings.TryGetValue("site_directory", out var value)
+            ? (value ?? "").Trim()
+            : DefaultSiteDirectory;
+
+    public static bool HasCustomSite(ProtocolContext context) => SiteDirectoryOf(context).Length > 0;
+
     public static string ContainerOf(ProtocolContext context) =>
         Socks5Provider.SanitizeName(context.S("container"), DefaultContainer);
 
@@ -119,11 +137,16 @@ public sealed class TgWebProxyProvider : IProtocolProvider
             docker rm -f %CONTAINER% >/dev/null 2>&1 || true
             docker pull %IMAGE% >/dev/null 2>&1 || true
 
+            # --user 0:0 обязателен: образ работает под своим пользователем (relay),
+            # а каталог сертификатов принадлежит root — иначе acme/autocert не сохранит
+            # сертификат, и TLS-рукопожатие падает с «internal error».
             docker run -d --name %CONTAINER% --restart unless-stopped --network host \
+              --user 0:0 \
               -v %CERT_DIR%:/certs \
               -e TGWP_DOMAIN=%DOMAIN% \
               -e TGWP_SECRET=%SECRET% \
               %EMAIL_ENV%\
+              %SITE_ARGS%\
               %IMAGE%
 
             # ACME приходит на :80 от узла A, клиенты — на :443 от узла A
@@ -146,12 +169,19 @@ public sealed class TgWebProxyProvider : IProtocolProvider
             """;
 
         var email = context.S("acme_email").Trim();
+        var site = SiteDirectoryOf(context);
+
+        // сайт-призрак: каталог с index.html монтируется в контейнер, TGWP_SITE указывает на него
+        var siteArgs = site.Length > 0
+            ? $"-v {ShellText.Quote(site)}:/site:ro \\\n  -e TGWP_SITE=/site \\"
+            : "";
 
         return ShellText.Fill(script,
             ("%EXIT_NAME%", context.Exit.Name),
             ("%DOMAIN%", ShellText.Quote(context.S("domain").Trim())),
             ("%SECRET%", ShellText.Quote(context.S("secret"))),
             ("%EMAIL_ENV%", email.Length > 0 ? $"-e TGWP_EMAIL={ShellText.Quote(email)} \\\n  " : ""),
+            ("%SITE_ARGS%", siteArgs.Length > 0 ? siteArgs + "\n  " : ""),
             ("%CERT_DIR%", ShellText.Quote(DirectoryOf(context))),
             ("%TARGET_PORT%", context.TargetPort.ToString()),
             ("%ENTRY_IP%", context.Entry.PublicAddress),
@@ -169,14 +199,12 @@ public sealed class TgWebProxyProvider : IProtocolProvider
             # Сервер: {host}:{context.PublicPort}  (внутри: {context.Exit.Name}:{context.TargetPort})
             # Домен должен указывать A-записью на узел A: {context.Entry.PublicAddress}
 
-            tg://proxy?server={host}&port={context.PublicPort}&secret={secret}
+            https://t.me/webproxy?secret={secret}&server={host}
 
-            https://t.me/proxy?server={host}&port={context.PublicPort}&secret={secret}
-
-            # для ручного ввода в Telegram Desktop:
-            #   Server: {host}
-            #   Port:   {context.PublicPort}
-            #   Secret: {secret}
+            # в Telegram Desktop: Settings -> Advanced -> Connection type -> Add proxy -> WEB
+            #   Web proxy hostname: {host}
+            #   Port:               {context.PublicPort}
+            #   Secret:             {secret}
             """;
     }
 
@@ -184,25 +212,85 @@ public sealed class TgWebProxyProvider : IProtocolProvider
         $"docker inspect -f '{{{{.State.Status}}}}' {ContainerOf(context)} 2>/dev/null; " +
         $"ss -lntH 'sport = :{context.TargetPort}'; ss -lntH 'sport = :{AcmePort}'";
 
-    public string? BuildComposeService(ProtocolContext context) => $$"""
-          # ---- {{Definition.DisplayName}} ----
-          tgwebproxy:
-            image: {{ImageOf(context)}}
-            container_name: {{ContainerOf(context)}}
-            restart: unless-stopped
-            network_mode: host
-            volumes:
-              - {{DirectoryOf(context)}}:/certs
-            environment:
-              TGWP_DOMAIN: ${TGWP_DOMAIN}
-              TGWP_SECRET: ${TGWP_SECRET}
-              TGWP_EMAIL: ${TGWP_EMAIL}
-        """;
+    public string? BuildComposeService(ProtocolContext context)
+    {
+        var sb = new System.Text.StringBuilder();
 
-    public string? BuildHostPreparationScript(ProtocolContext context) =>
-        $"""
-        # каталог сертификатов должен существовать до старта контейнера
-        install -d -m 700 {ShellText.Quote(DirectoryOf(context))}
+        sb.AppendLine($"  # ---- {Definition.DisplayName} ----");
+        sb.AppendLine("  tgwebproxy:");
+        sb.AppendLine($"    image: {ImageOf(context)}");
+        sb.AppendLine($"    container_name: {ContainerOf(context)}");
+        sb.AppendLine("    restart: unless-stopped");
+        sb.AppendLine("    network_mode: host");
+        sb.AppendLine("    # образ работает под пользователем relay, а каталог сертификатов принадлежит root:");
+        sb.AppendLine("    # без root acme/autocert не сохранит сертификат и TLS упадёт с «internal error»");
+        sb.AppendLine("    user: \"0:0\"");
+        sb.AppendLine("    volumes:");
+        sb.AppendLine($"      - {DirectoryOf(context)}:/certs");
+
+        if (HasCustomSite(context))
+            sb.AppendLine($"      - {SiteDirectoryOf(context)}:/site:ro");
+
+        sb.AppendLine("    environment:");
+        sb.AppendLine("      TGWP_DOMAIN: ${TGWP_DOMAIN}");
+        sb.AppendLine("      TGWP_SECRET: ${TGWP_SECRET}");
+        sb.AppendLine("      TGWP_EMAIL: ${TGWP_EMAIL}");
+
+        if (HasCustomSite(context))
+            sb.AppendLine("      TGWP_SITE: /site");
+
+        return sb.ToString().TrimEnd();
+    }
+
+    public string? BuildHostPreparationScript(ProtocolContext context)
+    {
+        var sb = new System.Text.StringBuilder();
+
+        sb.AppendLine("# каталог сертификатов должен существовать до старта контейнера");
+        sb.AppendLine($"install -d -m 700 {ShellText.Quote(DirectoryOf(context))}");
+
+        var site = SiteDirectoryOf(context);
+
+        if (site.Length > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("# сайт-призрак: каталог с index.html монтируется в контейнер (TGWP_SITE)");
+            sb.AppendLine($"install -d -m 755 {ShellText.Quote(site)}");
+            sb.AppendLine($"if [ ! -f {ShellText.Quote(site)}/index.html ]; then");
+            sb.AppendLine("  cat > " + ShellText.Quote(site) + "/index.html <<'HTML'");
+            sb.AppendLine(PlaceholderPage(context));
+            sb.AppendLine("HTML");
+            sb.AppendLine("fi");
+
+            // файлы сайта кладут руками; владелец — root, контейнер читает их как root
+            sb.AppendLine($"echo \"сайт-призрак: {site} (index.html и остальные файлы)\"");
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>Заготовка страницы, чтобы сайт не отдавал 404 сразу после развёртывания.</summary>
+    private static string PlaceholderPage(ProtocolContext context) => $$"""
+        <!doctype html>
+        <html lang="ru">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>{{ClientHost(context)}}</title>
+        <style>
+        body{font:16px/1.6 system-ui,sans-serif;margin:0;min-height:100vh;display:flex;
+        align-items:center;justify-content:center;background:#f7f8fa;color:#15181c}
+        main{max-width:34rem;padding:2rem}
+        h1{font-size:1.4rem;margin:0 0 .5rem}
+        p{margin:0;color:#5b6472}
+        </style>
+        </head>
+        <body><main>
+        <h1>{{ClientHost(context)}}</h1>
+        <p>Заглушка сайта-призрака. Замените index.html в каталоге сайта на содержимое,
+        которое будет выглядеть правдоподобно для этого домена.</p>
+        </main></body>
+        </html>
         """;
 
     public IReadOnlyList<string> Characteristics(ProtocolContext context) => new[]
@@ -215,6 +303,9 @@ public sealed class TgWebProxyProvider : IProtocolProvider
         $"порт сервиса B: {context.TargetPort}",
         $"secret: {Mask(SecretArg(context))}",
         $"сертификаты: {DirectoryOf(context)}",
+        HasCustomSite(context)
+            ? $"сайт-призрак: {SiteDirectoryOf(context)} (index.html и файлы)"
+            : "сайт-призрак: встроенная страница-заглушка образа «Service status»",
         $"docker: {ContainerOf(context)} ({ImageOf(context)})"
     };
 
