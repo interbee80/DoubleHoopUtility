@@ -87,6 +87,53 @@
         <Setter Property="BorderBrush" Value="{StaticResource EdgeBrush}"/>
     </Style>
 
+    <!-- Кнопка каталога схемы: один и тот же вид у «добавить протокол» и «добавить туннель» -->
+    <Style x:Key="CatalogButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="HorizontalContentAlignment" Value="Left"/>
+        <Setter Property="Margin" Value="0,0,0,5"/>
+        <Setter Property="Padding" Value="10,7"/>
+    </Style>
+
+    <!-- Иконки мини-кнопок карточки: два квадратика (копировать), мини-QR и крестик (удалить).
+         x:Shared="False" обязателен: один и тот же визуальный элемент нельзя положить сразу
+         в несколько кнопок — иначе иконка достаётся только той карточке, которая создалась
+         последней, а у остальных кнопка остаётся пустой. -->
+    <Image x:Key="CopyIconGeometry" x:Shared="False" Stretch="None"
+           Source="pack://application:,,,/DoubleHop;component/Themes/copy.png"/>
+    <Image x:Key="CrossIconGeometry" x:Shared="False" Stretch="None"
+           Source="pack://application:,,,/DoubleHop;component/Themes/delete.png"/>
+    <Image x:Key="QrIconGeometry" x:Shared="False" Stretch="None"
+           Source="pack://application:,,,/DoubleHop;component/Themes/qr.png"/>
+    
+    <!-- Мини-кнопка в карточке схемы: только иконка, рамка проявляется при наведении -->
+    <Style x:Key="MiniIconButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Width" Value="24"/>
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Margin" Value="0,0,0,0"/>
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="{StaticResource AccentBrush}"/>
+                <Setter Property="BorderBrush" Value="{StaticResource EdgeBrush}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- Удаление: иконка и рамка краснеют при наведении -->
+    <Style x:Key="MiniDangerButton" TargetType="Button" BasedOn="{StaticResource MiniIconButton}">
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="{StaticResource DangerBrush}"/>
+                <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <Style TargetType="TextBox">
         <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>

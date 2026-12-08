@@ -17,13 +17,10 @@ internal static class Program
     [STAThread]
     private static int Main()
     {
-        // Карта берёт палитру из темы, поэтому ресурсы должны быть загружены,
-        // как в реальном приложении.
-        var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        application.Resources.MergedDictionaries.Add(new ResourceDictionary
-        {
-            Source = new Uri("pack://application:,,,/DoubleHop;component/Themes/Theme.xaml", UriKind.Absolute)
-        });
+        // Ресурсы берём у самого приложения: карточки схемы используют и тему, и стили,
+        // и конвертеры — ровно как в настоящем окне.
+        var application = new DoubleHop.App.App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        application.InitializeComponent();
 
         var outputPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
             "..", "..", "..", "..", "..", "artifacts", "map-render.png"));
@@ -80,9 +77,10 @@ internal static class Program
             $"пиров {model.Peers.Count}, туннелей {model.Tunnels.Count}");
         Check("нет ошибок рендера", !stats.Failed, stats.Error);
 
-        // Пиры должны быть самостоятельными элементами схемы, а не только внутри протокола
+        // Демо-схема для проверки списка: файл проекта не трогаем (save: false),
+        // иначе проверка сборки перезапишет проект пользователя
         var vm = new DoubleHop.App.ViewModels.MainViewModel();
-        vm.SeedDemoProject();
+        vm.SeedDemoProject(save: false);
 
         // Пиры живут внутри карточки протокола, а не отдельными элементами списка
         var awgService = vm.Services.FirstOrDefault(s => s.SupportsPeers);
@@ -175,8 +173,201 @@ internal static class Program
             $"title {rows.TitleBottom:0.0}/{rows.PortsTop:0.0}, ports {rows.PortsBottom:0.0}/{rows.StatusTop:0.0}, " +
             $"status {rows.StatusBottom:0.0}/{rows.LaneHeight:0.0}");
 
+        // ---------- карточки схемы: мини-кнопки у протоколов и туннелей ----------
+        var cardsVm = new DoubleHop.App.ViewModels.MainViewModel();
+        cardsVm.SeedDemoProject(save: false);
+
+        // 272 px — ширина колонки схемы в окне: 300 минус поля панели (14 + 14)
+        const int schemeWidth = 272;
+        const int schemeHeight = 820;
+
+        var scheme = new DoubleHop.App.Views.SchemeListView
+        {
+            DataContext = cardsVm,
+            Width = schemeWidth,
+            Height = schemeHeight
+        };
+
+        scheme.Measure(new Size(schemeWidth, schemeHeight));
+        scheme.Arrange(new Rect(0, 0, schemeWidth, schemeHeight));
+        scheme.UpdateLayout();
+
+        var cardsBitmap = new RenderTargetBitmap(schemeWidth, schemeHeight, 96, 96, PixelFormats.Pbgra32);
+        cardsBitmap.Render(scheme);
+
+        var cardsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+            "..", "..", "..", "..", "..", "artifacts", "scheme-cards-render.png"));
+
+        Directory.CreateDirectory(Path.GetDirectoryName(cardsPath)!);
+
+        var cardsEncoder = new PngBitmapEncoder();
+        cardsEncoder.Frames.Add(BitmapFrame.Create(cardsBitmap));
+
+        using (var stream = File.Create(cardsPath))
+            cardsEncoder.Save(stream);
+
+        Console.WriteLine($"PNG карточек схемы: {cardsPath} ({new FileInfo(cardsPath).Length} байт)");
+
+        var miniCards = cardsVm.Tunnels.Count + cardsVm.Services.Count;
+
+        var miniButtons = Descendants<System.Windows.Controls.Button>(scheme)
+            .Where(b => Math.Abs(b.Width - 24) < 0.1)
+            .ToList();
+
+        Check("карточки: мини-кнопки у каждого протокола и туннеля",
+            miniButtons.Count == miniCards * 3, $"карточек {miniCards}, кнопок {miniButtons.Count}");
+
+        // содержимое кнопки — картинка из ресурсов темы
+        var icons = miniButtons
+            .Select(b => b.Content as System.Windows.Controls.Image)
+            .ToList();
+
+        Check("карточки: в каждой мини-кнопке лежит иконка из ресурсов",
+            icons.Count == miniButtons.Count && icons.All(i => i is not null && i.Source is not null),
+            $"без иконки: {icons.Count(i => i is null || i.Source is null)} из {miniButtons.Count}");
+
+        // ВАЖНО: один и тот же визуальный элемент нельзя положить в несколько кнопок —
+        // иначе иконка остаётся только у карточки, созданной последней, а остальные пустеют
+        var distinct = icons.OfType<System.Windows.Controls.Image>().Distinct().Count();
+        Check("карточки: у каждой кнопки своя иконка (не общий элемент)",
+            distinct == icons.Count, $"экземпляров {distinct} из {icons.Count}");
+
+        Check("карточки: иконка отрисована с ненулевым размером",
+            icons.All(i => i is not null && i.RenderSize.Width > 0 && i.RenderSize.Height > 0),
+            string.Join(", ", icons.Select(i => i?.RenderSize.Width.ToString("0") ?? "null")));
+
+        // иконка должна реально попадать в отрисованную картинку: светлые штрихи на тёмной карточке
+        var drawn = icons
+            .OfType<System.Windows.Controls.Image>()
+            .Select(i => LightPixels(cardsBitmap, schemeWidth, schemeHeight, BoundsOf(i, scheme)))
+            .ToList();
+
+        Check("карточки: каждая иконка видна на отрисованной карточке",
+            drawn.Count > 0 && drawn.All(d => d > 10), string.Join(", ", drawn));
+
+        var overflow = miniButtons.Count(b => !Fits(b, scheme, schemeWidth));
+        Check("карточки: мини-кнопки целиком внутри списка", overflow == 0, $"вылезло: {overflow}");
+
+        // кнопки не должны отнимать у карточки столько места, чтобы обрезались подписи
+        var trimmed = Descendants<System.Windows.Controls.TextBlock>(scheme)
+            .Where(t => t.TextTrimming != TextTrimming.None)
+            .Select(t =>
+            {
+                var fits = TextFits(t, out var width, out var desired);
+                return (Fits: fits, Text: t.Text, Width: width, Desired: desired);
+            })
+            .Where(x => !x.Fits)
+            .Select(x => $"{x.Text} [{x.Width:0}/{x.Desired:0}]")
+            .ToList();
+
+        Check("карточки: подписи помещаются рядом с мини-кнопками",
+            trimmed.Count == 0, string.Join(" | ", trimmed));
+
+        // Главное окно собирается на настоящих ресурсах: так ловятся опечатки в разметке
+        // (неизвестный StaticResource, потерянный обработчик), которые XAML-компилятор пропускает
+        var windowLoads = MainWindowLoads(out var windowError);
+        Check("главное окно: разметка загружается и схема наполняется", windowLoads, windowError);
+
         Console.WriteLine(failures == 0 ? "\nРЕНДЕР КАРТЫ OK" : $"\nПРОБЛЕМ: {failures}");
         return failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Создаёт главное окно (не показывая его) и сразу освобождает: проверяется только
+    /// загрузка разметки и то, что список схемы получил элементы.
+    /// </summary>
+    private static bool MainWindowLoads(out string error)
+    {
+        error = "";
+        DoubleHop.App.MainWindow? window = null;
+
+        try
+        {
+            window = new DoubleHop.App.MainWindow();
+            return window.ViewModel.SchemeItems.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            window?.ViewModel.Dispose();
+        }
+    }
+
+    /// <summary>Все потомки указанного типа в визуальном дереве.</summary>
+    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+
+            if (child is T typed) yield return typed;
+
+            foreach (var nested in Descendants<T>(child)) yield return nested;
+        }
+    }
+
+    /// <summary>Элемент целиком помещается в корень по горизонтали.</summary>
+    private static bool Fits(UIElement element, Visual root, double width)
+    {
+        var bounds = BoundsOf(element, root);
+        return !bounds.IsEmpty && bounds.Left >= -0.5 && bounds.Right <= width + 0.5;
+    }
+
+    /// <summary>
+    /// Текст помещается в отведённую ему ширину: иначе TextTrimming сокращает подпись
+    /// многоточием. Меряем без ограничения ширины и возвращаем элемент в раскладку.
+    /// </summary>
+    private static bool TextFits(System.Windows.Controls.TextBlock block, out double width, out double desired)
+    {
+        width = block.ActualWidth;
+
+        block.Measure(new Size(double.PositiveInfinity, block.ActualHeight));
+        desired = block.DesiredSize.Width;
+        block.InvalidateMeasure();
+
+        return desired <= width + 0.5;
+    }
+
+    /// <summary>Границы элемента в координатах корня (пустой прямоугольник, если не виден).</summary>
+    private static Rect BoundsOf(UIElement element, Visual root)
+    {
+        try
+        {
+            return element.TransformToAncestor(root).TransformBounds(new Rect(element.RenderSize));
+        }
+        catch (InvalidOperationException)
+        {
+            return Rect.Empty;
+        }
+    }
+
+    /// <summary>Сколько светлых пикселей попало в отрисованный прямоугольник (модули QR).</summary>
+    private static int LightPixels(BitmapSource bitmap, int width, int height, Rect area)
+    {
+        if (area.IsEmpty) return 0;
+
+        var stride = width * 4;
+        var pixels = new byte[stride * height];
+        bitmap.CopyPixels(pixels, stride, 0);
+
+        var light = 0;
+
+        for (var y = Math.Max(0, (int)area.Top); y < Math.Min(height, (int)Math.Ceiling(area.Bottom)); y++)
+        {
+            for (var x = Math.Max(0, (int)area.Left); x < Math.Min(width, (int)Math.Ceiling(area.Right)); x++)
+            {
+                var index = y * stride + x * 4;
+                if (pixels[index] > 150 && pixels[index + 1] > 150 && pixels[index + 2] > 150) light++;
+            }
+        }
+
+        return light;
     }
 
     private static TopologyModel BuildDemoModel() => new()

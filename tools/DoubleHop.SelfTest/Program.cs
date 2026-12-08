@@ -4,6 +4,7 @@ using DoubleHop.Core.Protocols;
 using DoubleHop.Core.Security;
 using DoubleHop.Core.Ssh;
 using DoubleHop.Core.Storage;
+using Qr = DoubleHop.Core.Qr;
 
 namespace DoubleHop.SelfTest;
 
@@ -1128,6 +1129,33 @@ internal static class Program
         Check("SOCKS5: ссылка socks5:// с учёткой",
             socksLinks[0].Content.StartsWith("socks5://", StringComparison.Ordinal) &&
             socksLinks[0].Content.Contains('@'));
+
+        // Туннель A ↔ B: окно «Ссылки и QR» отдаёт конфиги обеих сторон
+        var tunnel = project.Tunnels[0];
+        var tunnelArtifacts = DoubleHop.Core.Profiles.ShareLinks.BuildTunnel(project, tunnel);
+
+        var sideA = tunnelArtifacts.First(a => a.Title.EndsWith("сторона A", StringComparison.Ordinal));
+        var sideB = tunnelArtifacts.First(a => a.Title.EndsWith("сторона B", StringComparison.Ordinal));
+
+        Check("Туннель: сторона A — адрес, свой ключ и Endpoint на узел B",
+            sideA.Content.StartsWith("[Interface]") &&
+            sideA.Content.Contains($"Address = {tunnel.PeerA.Address}") &&
+            sideA.Content.Contains($"PrivateKey = {tunnel.PeerA.PrivateKey}") &&
+            sideA.Content.Contains($"Endpoint = {project.Exit!.PublicAddress}:{tunnel.ListenPort}"), sideA.Content);
+        Check("Туннель: сторона B — серверный порт и свой ключ",
+            sideB.Content.Contains($"ListenPort = {tunnel.ListenPort}") &&
+            sideB.Content.Contains($"PrivateKey = {tunnel.PeerB.PrivateKey}"), sideB.Content);
+        Check("Туннель: комментарии из конфигов убраны (QR короче)",
+            !sideA.Content.Contains('#') && !sideB.Content.Contains('#'));
+        Check("Туннель: QR строится для конфига стороны A",
+            sideA.HasQr && sideA.QrPayload!.Length > 150, sideA.QrPayload?.Length.ToString() ?? "нет");
+        Check("Туннель: есть реквизиты без QR",
+            tunnelArtifacts.Any(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Note && !a.HasQr));
+
+        var shortest = DoubleHop.Core.Profiles.ShareLinks.ShortestQrPayload(tunnelArtifacts);
+        Check("Туннель: мини-QR берёт самую короткую нагрузку",
+            shortest.Length > 0 && tunnelArtifacts.Where(a => a.HasQr).All(a => a.QrPayload!.Length >= shortest.Length),
+            shortest.Length.ToString());
     }
 
     private static void ComposeGeneration()

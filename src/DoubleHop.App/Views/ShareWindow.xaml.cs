@@ -16,41 +16,76 @@ public partial class ShareWindow : Window
     private IReadOnlyList<ShareArtifact> _artifacts = Array.Empty<ShareArtifact>();
     private byte[]? _currentPng;
 
-    public ShareWindow(MainViewModel viewModel)
+    /// <param name="viewModel">Главная VM: проект и выбранный элемент схемы.</param>
+    /// <param name="target">
+    /// Что показать первым: протокол или туннель. Если не задано, берётся выбранное
+    /// в схеме, иначе первый элемент списка.
+    /// </param>
+    public ShareWindow(MainViewModel viewModel, object? target = null)
     {
         InitializeComponent();
 
         _viewModel = viewModel;
-        ServiceList.ItemsSource = viewModel.Services;
 
-        if (viewModel.SelectedService is not null)
-            ServiceList.SelectedItem = viewModel.SelectedService;
-        else if (viewModel.Services.Count > 0)
-            ServiceList.SelectedIndex = 0;
-        else
-            SubtitleText.Text = "В проекте нет включённых протоколов.";
+        var targets = viewModel.SchemeItems
+            .Select(item => item switch
+            {
+                ServiceViewModel service => new ShareTarget(service.DisplayName, service.PortLine, service),
+                TunnelViewModel tunnel => new ShareTarget(tunnel.Title,
+                    $"{tunnel.Interface} · {tunnel.Subnet} · порт {tunnel.ListenPort}", tunnel),
+                _ => null
+            })
+            .OfType<ShareTarget>()
+            .ToList();
+
+        TargetList.ItemsSource = targets;
+
+        TargetList.SelectedItem =
+            targets.FirstOrDefault(t => ReferenceEquals(t.Model, target))
+            ?? targets.FirstOrDefault(t => ReferenceEquals(t.Model, viewModel.SelectedService))
+            ?? targets.FirstOrDefault(t => ReferenceEquals(t.Model, viewModel.SelectedTunnel))
+            ?? targets.FirstOrDefault();
+
+        if (targets.Count == 0)
+            SubtitleText.Text = "В проекте нет ни протоколов, ни туннелей.";
     }
 
     private ShareArtifact? Current => ArtifactList.SelectedItem as ShareArtifact;
 
-    private void OnServiceSelected(object sender, SelectionChangedEventArgs e)
+    private void OnTargetSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (ServiceList.SelectedItem is not ServiceViewModel service) return;
+        if (TargetList.SelectedItem is not ShareTarget target) return;
 
-        // AmneziaWG: сначала профили устройств (пиров), затем общие артефакты протокола
+        // AmneziaWG: сначала профили устройств (пиров), затем общие артефакты протокола;
+        // у туннеля — конфиги обеих сторон и реквизиты
         var artifacts = new List<ShareArtifact>();
 
-        foreach (var (peer, peerArtifacts) in ShareLinks.BuildPeers(_viewModel.Project, service.Model))
-            artifacts.AddRange(peerArtifacts);
+        switch (target.Model)
+        {
+            case ServiceViewModel service:
+                foreach (var (_, peerArtifacts) in ShareLinks.BuildPeers(_viewModel.Project, service.Model))
+                    artifacts.AddRange(peerArtifacts);
 
-        artifacts.AddRange(ShareLinks.Build(_viewModel.Project, service.Model));
+                artifacts.AddRange(ShareLinks.Build(_viewModel.Project, service.Model));
+
+                var peers = service.Peers.Count;
+                SubtitleText.Text = $"{service.DisplayName} · {service.PortLine} · {service.HopLine}" +
+                                    (peers > 0 ? $" · устройств: {peers}" : "");
+                break;
+
+            case TunnelViewModel tunnel:
+                artifacts.AddRange(ShareLinks.BuildTunnel(_viewModel.Project, tunnel.Model));
+
+                SubtitleText.Text = $"{tunnel.Title} · {tunnel.Interface} · {tunnel.Subnet} · " +
+                                    $"порт {tunnel.ListenPort} · туннель A ↔ B";
+                break;
+
+            default:
+                return;
+        }
 
         _artifacts = artifacts;
         ArtifactList.ItemsSource = _artifacts;
-
-        var peers = service.Peers.Count;
-        SubtitleText.Text = $"{service.DisplayName} · {service.PortLine} · {service.HopLine}" +
-                            (peers > 0 ? $" · устройств: {peers}" : "");
 
         if (_artifacts.Count > 0) ArtifactList.SelectedIndex = 0;
     }

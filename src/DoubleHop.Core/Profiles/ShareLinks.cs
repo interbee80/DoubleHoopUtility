@@ -1,3 +1,4 @@
+using DoubleHop.Core.Config;
 using DoubleHop.Core.Models;
 using DoubleHop.Core.Protocols;
 using DoubleHop.Core.Protocols.Providers;
@@ -77,6 +78,54 @@ public static class ShareLinks
             .Where(s => s.Enabled)
             .SelectMany(s => Build(project, s))
             .ToList();
+
+    /// <summary>
+    /// Артефакты туннеля A ↔ B: конфиги обеих сторон и реквизиты. Туннель не отдают
+    /// клиенту — им пользуются утилиты и админ, чтобы поднять или сверить сторону
+    /// вручную (импорт в AmneziaWG файлом либо по QR).
+    /// </summary>
+    public static IReadOnlyList<ShareArtifact> BuildTunnel(VpnProject project, TunnelConfig tunnel)
+    {
+        var name = string.IsNullOrWhiteSpace(tunnel.Name) ? "Туннель" : tunnel.Name;
+        var iface = TunnelBuilder.InterfaceOf(tunnel);
+
+        var entry = StripComments(TunnelBuilder.EntryConfig(project, tunnel));
+        var exit = StripComments(TunnelBuilder.ExitConfig(project, tunnel));
+
+        var details = $"""
+            Туннель:  {name} ({iface})
+            Порт на B: {tunnel.ListenPort}
+            Адрес A:  {tunnel.PeerA.Address}
+            Адрес B:  {tunnel.PeerB.Address}
+            Подсеть:  {TunnelMath.Subnet(tunnel.PeerB.Address)}
+            MTU:      {tunnel.Mtu}
+            Jc/S1/S2: {tunnel.Jc}/{tunnel.S1}/{tunnel.S2}
+            Публичный ключ A: {tunnel.PeerA.PublicKey}
+            Публичный ключ B: {tunnel.PeerB.PublicKey}
+            """;
+
+        return new List<ShareArtifact>
+        {
+            new($"{name} · сторона A", ShareArtifactKind.Config, entry,
+                "Узел A — клиент туннеля. Развёртывание ставит этот же конфиг само; файл нужен " +
+                "для ручного подъёма стороны A или сверки с сервером."),
+            new($"{name} · сторона B", ShareArtifactKind.Config, exit,
+                "Узел B — сервер туннеля: слушает порт и ждёт узел A."),
+            new($"{name}: реквизиты", ShareArtifactKind.Note, details,
+                "Параметры туннеля для ручной сверки: адреса, подсеть, порт и публичные ключи.")
+        };
+    }
+
+    /// <summary>
+    /// Самая короткая полезная нагрузка QR среди артефактов — её кодирует мини-иконка
+    /// в списке схемы: чем короче ссылка, тем крупнее получаются модули рисунка.
+    /// </summary>
+    public static string ShortestQrPayload(IEnumerable<ShareArtifact> artifacts) =>
+        artifacts
+            .Where(a => a.HasQr)
+            .Select(a => a.QrPayload!)
+            .OrderBy(p => p.Length)
+            .FirstOrDefault() ?? "";
 
     private static List<ShareArtifact> MtProto(ProtocolContext context)
     {

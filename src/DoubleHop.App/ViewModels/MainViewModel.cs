@@ -86,6 +86,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private TunnelViewModel? _tunnel;
     public TunnelViewModel? Tunnel => _tunnel;
 
+    /// <summary>Туннели A ↔ B как элементы схемы (нужны окну «Ссылки и QR»).</summary>
+    public IReadOnlyList<TunnelViewModel> Tunnels => SchemeItems.OfType<TunnelViewModel>().ToArray();
+
     public IReadOnlyList<ProtocolDefinition> ProtocolCatalog => ProtocolRegistry.Definitions;
 
     private object? _selectedItem;
@@ -235,8 +238,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         RefreshTopology();
     }
 
-    /// <summary>Заполняет проект демонстрационной схемой A/B с тремя протоколами.</summary>
-    public void SeedDemoProject()
+    /// <summary>
+    /// Заполняет проект демонстрационной схемой A/B с тремя протоколами.
+    /// </summary>
+    /// <param name="save">Сохранять проект в файл: проверкам интерфейса файл не нужен.</param>
+    public void SeedDemoProject(bool save = true)
     {
         var project = VpnProject.CreateDefault();
 
@@ -271,7 +277,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Project = project;
         ReloadFromProject();
         RefreshTopology();
-        Save();
+
+        if (save) Save();
 
         AddLog(LogLevel.Success, "Демо-проект",
             "создана схема A(203.0.113.10) → B(198.51.100.20) с MTProto, SOCKS5 и AmneziaWG");
@@ -334,10 +341,43 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return vm;
     }
 
+    /// <summary>
+    /// Копия туннеля: параметры обфускации переносятся, но интерфейс, подсеть, порт
+    /// и ключи новые — иначе два туннеля не смогут работать на одних узлах.
+    /// </summary>
+    public TunnelViewModel DuplicateTunnel(TunnelViewModel source)
+    {
+        var index = Project.Tunnels.Count + 1;
+
+        var copy = source.Model.Clone();
+        copy.Name = $"{(string.IsNullOrWhiteSpace(source.Model.Name) ? "Туннель" : source.Model.Name)} (копия)";
+        copy.Interface = $"dhtun{index}";
+        copy.ListenPort = NextFreeTunnelPort();
+        copy.PeerA = new TunnelPeer { Address = $"10.{100 + index}.0.2/24" };
+        copy.PeerB = new TunnelPeer { Address = $"10.{100 + index}.0.1/24" };
+        copy.EnsureSecrets();
+
+        Project.Tunnels.Add(copy);
+
+        var vm = new TunnelViewModel(copy, OnTunnelChanged);
+        var insertAt = SchemeItems.IndexOf(source);
+        SchemeItems.Insert(insertAt >= 0 ? insertAt + 1 : SchemeItems.Count, vm);
+
+        SelectedItem = vm;
+        Save();
+        RefreshTopology();
+
+        AddLog(LogLevel.Success, "Туннель скопирован",
+            $"{source.Name} → {copy.Name}: интерфейс {copy.Interface}, {copy.PeerB.Address}, порт {copy.ListenPort}");
+
+        return vm;
+    }
     /// <summary>Убирает туннель; последний удалить нельзя — схема без туннеля не работает.</summary>
     public void RemoveTunnel(TunnelViewModel? tunnel)
     {
         if (tunnel is null || Project.Tunnels.Count <= 1) return;
+
+        var wasSelected = ReferenceEquals(SelectedItem, tunnel);
 
         Project.Tunnels.Remove(tunnel.Model);
         SchemeItems.Remove(tunnel);
@@ -345,7 +385,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         foreach (var service in Project.Services.Where(s => s.TunnelId == tunnel.Id))
             service.TunnelId = Project.Tunnels[0].Id;
 
-        SelectedItem = SchemeItems.FirstOrDefault();
+        // выбор уводим только с удалённого туннеля: копия соседнего его не трогает
+        if (wasSelected) SelectedItem = SchemeItems.FirstOrDefault();
         Save();
         RefreshTopology();
 
