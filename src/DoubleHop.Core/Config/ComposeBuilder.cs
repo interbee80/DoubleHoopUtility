@@ -54,7 +54,7 @@ public static class ComposeBuilder
     {
         // На B остаются протоколы, которые завершаются на выходном узле.
         // Клиентский AmneziaWG поднимается на узле A и уходит в туннель.
-        var services = DockerServices(project).Where(s => s.ProtocolKey != "amneziawg").ToList();
+        var services = DockerServices(project).Where(s => s.ProtocolKey != ProtocolType.amneziawg).ToList();
         var sb = new StringBuilder();
 
         sb.AppendLine("# DoubleHop :: docker-compose.yml для узла B (выход)");
@@ -209,7 +209,7 @@ public static class ComposeBuilder
             AppendFragment(sb, TunnelBuilder.ComposeFragment(tunnel), $"туннель «{tunnel.Name}»", entryKeys, entryContainers);
 
         // Клиентский AmneziaWG поднимается здесь, на входном узле
-        foreach (var service in DockerServices(project).Where(s => s.ProtocolKey == "amneziawg"))
+        foreach (var service in DockerServices(project).Where(s => s.ProtocolKey == ProtocolType.amneziawg))
         {
             var provider = ProtocolRegistry.Get(service.ProtocolKey);
             var context = ProtocolRegistry.CreateContext(project, service);
@@ -340,11 +340,12 @@ public static class ComposeBuilder
         var configured = service.Setting("image");
         if (!string.IsNullOrWhiteSpace(configured)) return configured;
 
-        return service.ProtocolKey.ToLowerInvariant() switch
+        return service.ProtocolKey switch
         {
-            "mtproto" => Protocols.Providers.MtProtoProvider.DefaultImage,
-            "socks5" => Protocols.Providers.Socks5Provider.DefaultImage,
-            "amneziawg" => Protocols.Providers.AmneziaWgProvider.DefaultImage,
+            ProtocolType.mtproto => Protocols.Providers.MtProtoProvider.DefaultImage,
+            ProtocolType.tgwebproxy => Protocols.Providers.TgWebProxyProvider.DefaultImage,
+            ProtocolType.socks5 => Protocols.Providers.Socks5Provider.DefaultImage,
+            ProtocolType.amneziawg => Protocols.Providers.AmneziaWgProvider.DefaultImage,
             _ => service.ProtocolKey + ":latest"
         };
     }
@@ -352,18 +353,24 @@ public static class ComposeBuilder
     /// <summary>Переменные окружения сервиса для .env.</summary>
     private static IEnumerable<(string Name, string Value)> EnvironmentOf(PublishedService service)
     {
-        switch (service.ProtocolKey.ToLowerInvariant())
+        switch (service.ProtocolKey)
         {
-            case "mtproto":
+            case ProtocolType.mtproto:
                 yield return ("MT_SECRET", service.Setting("secret"));
                 yield return ("MT_WORKERS", string.IsNullOrWhiteSpace(service.Setting("workers")) ? "4" : service.Setting("workers"));
                 yield return ("MT_TAG", service.Setting("tag"));
                 break;
 
-            case "socks5":
+            case ProtocolType.socks5:
                 yield return ("SOCKS_USER", service.Setting("user"));
                 yield return ("SOCKS_PASSWORD", service.Setting("password"));
                 yield return ("SOCKS_PORT", service.TargetPort.ToString());
+                break;
+
+            case ProtocolType.tgwebproxy:
+                yield return ("TGWP_DOMAIN", service.Setting("domain"));
+                yield return ("TGWP_SECRET", service.Setting("secret"));
+                yield return ("TGWP_EMAIL", service.Setting("acme_email"));
                 break;
         }
     }
@@ -377,10 +384,11 @@ public static class ComposeBuilder
 
         return service.ProtocolKey switch
         {
-            "mtproto" => Protocols.Providers.MtProtoProvider.DefaultContainer,
-            "socks5" => Protocols.Providers.Socks5Provider.DefaultContainer,
-            "amneziawg" => Protocols.Providers.AmneziaWgProvider.DefaultContainer,
-            _ => "doublehop-" + Sanitize(service.ProtocolKey)
+            ProtocolType.mtproto => Protocols.Providers.MtProtoProvider.DefaultContainer,
+            ProtocolType.tgwebproxy => Protocols.Providers.TgWebProxyProvider.DefaultContainer,
+            ProtocolType.socks5 => Protocols.Providers.Socks5Provider.DefaultContainer,
+            ProtocolType.amneziawg => Protocols.Providers.AmneziaWgProvider.DefaultContainer,
+            _ => "doublehop-" + Sanitize(service.ProtocolKey.ToString())
         };
     }
 

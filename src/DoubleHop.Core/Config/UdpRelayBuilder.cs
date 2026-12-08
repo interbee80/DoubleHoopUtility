@@ -19,7 +19,7 @@ public static class UdpRelayBuilder
     /// </summary>
     public static List<(PublishedService Service, ProtocolContext Context)> UdpServices(VpnProject project, VpsNode entry) =>
         project.ServicesOfEntry(entry.Id)
-            .Where(s => s.Enabled && s.ProtocolKey != "amneziawg")
+            .Where(s => s.Enabled && s.ProtocolKey != ProtocolType.amneziawg)
             .Select(s => (Service: s, Provider: ProtocolRegistry.TryGet(s.ProtocolKey)))
             .Where(x => x.Provider is { Definition.Transport: ProtocolTransport.Udp })
             .Select(x => (x.Service, ProtocolRegistry.CreateContext(project, x.Service)))

@@ -34,4 +34,11 @@ public interface IProtocolProvider
 
     /// <summary>Готовит хост к контейнерному запуску (модули, каталоги, конфиги). Может быть пустым.</summary>
     string? BuildHostPreparationScript(ProtocolContext context);
+
+    /// <summary>
+    /// Дополнительные пробросы «публичный порт на A → порт сервиса на B». Основной проброс
+    /// у сервиса один (PublicPort → TargetPort), а этот нужен протоколам, которым мало
+    /// одного порта: например, web-proxy держит :80 для ACME-челленджа Let's Encrypt.
+    /// </summary>
+    IReadOnlyList<PortForward> ExtraPortForwards(ProtocolContext context) => Array.Empty<PortForward>();
 }

@@ -10,7 +10,7 @@ public sealed class PublishedService
     public Guid Id { get; set; } = Guid.NewGuid();
 
     /// <summary>Ключ протокола из <c>ProtocolRegistry</c>: amneziawg | mtproto | socks5.</summary>
-    public string ProtocolKey { get; set; } = "mtproto";
+    public ProtocolType ProtocolKey { get; set; } = ProtocolType.mtproto;
 
     public Guid EntryNodeId { get; set; }
 
@@ -40,7 +40,7 @@ public sealed class PublishedService
     public List<AwgPeer> Peers { get; set; } = new();
 
     [JsonIgnore]
-    public string DisplayName => string.IsNullOrWhiteSpace(Label) ? ProtocolKey : Label;
+    public string DisplayName => string.IsNullOrWhiteSpace(Label) ? ProtocolKey.ToString() : Label;
 
     public string Setting(string key) => Settings.TryGetValue(key, out var v) ? v : "";
 

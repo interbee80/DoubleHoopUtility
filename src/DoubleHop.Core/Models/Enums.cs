@@ -50,3 +50,12 @@ public enum SettingFieldKind
     /// <summary>Публичный ключ: только чтение, вычисляется из приватного.</summary>
     PublicKey = 6
 }
+
+public enum ProtocolType
+{
+    mtproto,
+    tgwebproxy,
+    vless,
+    amneziawg,
+    socks5,
+}

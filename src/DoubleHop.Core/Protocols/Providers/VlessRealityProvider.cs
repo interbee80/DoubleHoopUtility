@@ -14,7 +14,7 @@ public sealed class VlessRealityProvider : IProtocolProvider
 {
     public ProtocolDefinition Definition { get; } = new()
     {
-        Key = "vless",
+        Key = ProtocolType.vless,
         DisplayName = "VLESS Reality (Xray)",
         ShortName = "VLESS",
         Transport = ProtocolTransport.Tcp,

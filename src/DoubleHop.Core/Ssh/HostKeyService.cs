@@ -66,11 +66,16 @@ public static partial class HostKeyService
 
         var fingerprint = await FetchFingerprintAsync(node.SshHost, node.Ssh.Port, ct);
 
-        // Fallback 1: ssh-keyscan не умеет некоторые современные KEX (например, sntrup761x25519).
-        // В этом случае отпечаток достаём из диагностики plink — она печатается до аутентификации.
+        // Fallback 1: ssh-keyscan не умеет некоторые современные KEX (например,
+        // sntrup761x25519 у OpenSSH 10 на Ubuntu 26.04) и молча не отдаёт ключ.
+        // Обычный ssh договаривается о KEX нормально и записывает host key в known_hosts
+        // ещё до аутентификации — этого достаточно, чтобы запинить узел.
+        fingerprint ??= await FetchFingerprintViaSshAsync(node, ct);
+
+        // Fallback 2: отпечаток из диагностики plink — она печатается до аутентификации.
         fingerprint ??= await FetchFingerprintViaPlinkAsync(node, ct);
 
-        // Fallback 2: ключ уже лежит в нашем known_hosts (так работает OpenSSH-транспорт,
+        // Fallback 3: ключ уже лежит в нашем known_hosts (так работает OpenSSH-транспорт,
         // который сам ничего не запрашивает) — читаем отпечаток оттуда.
         fingerprint ??= await FetchFingerprintFromKnownHostsAsync(node, ct);
 
@@ -81,10 +86,59 @@ public static partial class HostKeyService
     }
 
     /// <summary>Отпечаток из локального known_hosts (его ведёт OpenSSH-транспорт).</summary>
-    public static async Task<string?> FetchFingerprintFromKnownHostsAsync(VpsNode node, CancellationToken ct = default)
+    public static Task<string?> FetchFingerprintFromKnownHostsAsync(VpsNode node, CancellationToken ct = default) =>
+        FingerprintFromKnownHostsAsync(AppPaths.KnownHostsFile, node, ct);
+
+    /// <summary>
+    /// Отпечаток через сам клиент OpenSSH. ssh-keyscan не умеет часть современных KEX
+    /// (sntrup761x25519 и подобные) и на таком сервере не отдаёт ни одного ключа, зато
+    /// обычный ssh рукопожатие выполняет. Аутентификация нам не нужна: host key попадает
+    /// в known_hosts ещё до неё, поэтому берём его оттуда и пиним узел.
+    /// </summary>
+    public static async Task<string?> FetchFingerprintViaSshAsync(VpsNode node, CancellationToken ct = default)
+    {
+        var ssh = ToolLocator.Ssh;
+        if (ssh is null) return null;
+
+        var knownHosts = Path.Combine(Path.GetTempPath(), $"dh-probe-{Guid.NewGuid():N}.txt");
+
+        try
+        {
+            var args = new List<string>
+            {
+                "-o", "BatchMode=yes",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "UserKnownHostsFile=" + knownHosts,
+                "-o", "ConnectTimeout=10",
+                "-o", "LogLevel=ERROR",
+                "-p", node.Ssh.Port.ToString(),
+                $"{node.Ssh.User}@{node.SshHost}",
+                "true"
+            };
+
+            // Пароль ssh не принимает: команда заведомо завершится отказом аутентификации,
+            // и это нормально — важен только полученный host key.
+            await ProcessRunner.RunAsync(ssh, args, timeout: TimeSpan.FromSeconds(25), cancellationToken: ct);
+
+            return await FingerprintFromKnownHostsAsync(knownHosts, node, ct);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(knownHosts);
+            }
+            catch
+            {
+                // не критично
+            }
+        }
+    }
+
+    private static async Task<string?> FingerprintFromKnownHostsAsync(
+        string knownHosts, VpsNode node, CancellationToken ct)
     {
         var keygen = ToolLocator.SshKeygen;
-        var knownHosts = AppPaths.KnownHostsFile;
 
         if (keygen is null || !File.Exists(knownHosts)) return null;
 

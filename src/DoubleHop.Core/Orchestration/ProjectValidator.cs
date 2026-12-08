@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Sockets;
+using DoubleHop.Core.Config;
 using DoubleHop.Core.Models;
 using DoubleHop.Core.Protocols;
 using DoubleHop.Core.Protocols.Providers;
+using ProtocolType = DoubleHop.Core.Models.ProtocolType;
 
 namespace DoubleHop.Core.Orchestration;
 
@@ -30,9 +32,10 @@ public static class ProjectValidator
         var services = project.Services.Where(s => s.Enabled).ToList();
 
         CheckTunnelOverlap(project, services, issues);
-        CheckEntryPorts(services, issues);
+        CheckEntryPorts(project, services, issues);
         CheckExitPorts(services, issues);
         CheckTunnelAddresses(project, services, issues);
+        CheckWebProxyDomain(services, issues);
 
         return issues;
     }
@@ -43,7 +46,7 @@ public static class ProjectValidator
     /// </summary>
     private static void CheckTunnelOverlap(VpnProject project, List<PublishedService> services, List<ValidationIssue> issues)
     {
-        foreach (var service in services.Where(s => s.ProtocolKey == "amneziawg"))
+        foreach (var service in services.Where(s => s.ProtocolKey == ProtocolType.amneziawg))
         {
             var interfaceSubnet = TunnelMath.Subnet(service.Setting("server_address"));
 
@@ -63,20 +66,49 @@ public static class ProjectValidator
         }
     }
     /// <summary>Публичные порты на узле A должны быть уникальными: иначе DNAT/HAProxy спорят.</summary>
-    private static void CheckEntryPorts(List<PublishedService> services, List<ValidationIssue> issues)
+    private static void CheckEntryPorts(VpnProject project, List<PublishedService> services, List<ValidationIssue> issues)
     {
-        // UDP и TCP с одинаковым номером не конфликтуют — сравниваем пару порт+транспорт
-        foreach (var group in services
-                     .GroupBy(s => (Port: s.PublicPort, Transport: TransportOf(s)))
-                     .Where(g => g.Count() > 1))
-        {
-            var names = string.Join(", ", group.Select(Describe));
+        // UDP и TCP с одинаковым номером не конфликтуют — сравниваем пару порт+транспорт.
+        // В список попадают и дополнительные порты протокола (:80 у web-proxy для ACME).
+        var ports = new List<(int Port, string Transport, PublishedService Service)>();
 
-            foreach (var service in group)
+        foreach (var service in services)
+        {
+            var transport = TransportOf(service);
+            ports.Add((service.PublicPort, transport, service));
+
+            foreach (var forward in HaproxyConfigBuilder.ExtraForwards(project, service))
+                ports.Add((forward.PublicPort, transport, service));
+        }
+
+        foreach (var group in ports
+                     .GroupBy(p => (p.Port, p.Transport))
+                     .Where(g => g.Select(p => p.Service.Id).Distinct().Count() > 1))
+        {
+            var names = string.Join(", ", group.Select(p => Describe(p.Service)).Distinct());
+
+            foreach (var service in group.Select(p => p.Service).Distinct())
             {
                 issues.Add(new ValidationIssue(IssueSeverity.Error, "Порт на узле A занят дважды",
                     $"порт {group.Key.Port}/{group.Key.Transport} используют: {names}", service.Id));
             }
+        }
+    }
+
+    /// <summary>
+    /// Web Proxy подключается по домену: без него клиент не войдёт, а Let's Encrypt
+    /// не выпустит сертификат — ловим это до развёртывания.
+    /// </summary>
+    private static void CheckWebProxyDomain(List<PublishedService> services, List<ValidationIssue> issues)
+    {
+        foreach (var service in services.Where(s => s.ProtocolKey == ProtocolType.tgwebproxy))
+        {
+            if (!string.IsNullOrWhiteSpace(service.Setting("domain"))) continue;
+
+            issues.Add(new ValidationIssue(IssueSeverity.Error, "Не задан домен Web Proxy",
+                $"«{Describe(service)}» подключается по домену, а поле «Домен прокси» пустое. " +
+                "Впишите домен, A-запись которого указывает на узел A (например proxy.example.com), " +
+                "иначе сертификат не выпустится и клиент не подключится.", service.Id));
         }
     }
 
@@ -100,7 +132,7 @@ public static class ProjectValidator
     /// <summary>Проверки туннелей AmneziaWG: одинаковые адреса интерфейсов и маска /32.</summary>
     private static void CheckTunnelAddresses(VpnProject project, List<PublishedService> services, List<ValidationIssue> issues)
     {
-        var tunnels = services.Where(s => s.ProtocolKey == "amneziawg").ToList();
+        var tunnels = services.Where(s => s.ProtocolKey == ProtocolType.amneziawg).ToList();
 
         foreach (var group in tunnels.GroupBy(s => s.Setting("server_address"), StringComparer.OrdinalIgnoreCase)
                      .Where(g => g.Count() > 1))
@@ -164,7 +196,7 @@ public static class ProjectValidator
             : "tcp";
     private static string Describe(PublishedService service) =>
         string.IsNullOrWhiteSpace(service.Label)
-            ? service.ProtocolKey
+            ? service.ProtocolKey.ToString()
             : $"{service.ProtocolKey} «{service.Label}»";
 
     private static bool SameSubnet(string left, string right)

@@ -19,14 +19,21 @@ public static class ShareLinks
 
         var context = ProtocolRegistry.CreateContext(project, service);
 
-        return service.ProtocolKey.ToLowerInvariant() switch
+        var artifacts = service.ProtocolKey switch
         {
-            "mtproto" => MtProto(context),
-            "vless" => Vless(context),
-            "amneziawg" => AmneziaWg(context),
-            "socks5" => Socks5(context),
+            ProtocolType.mtproto => MtProto(context),
+            ProtocolType.tgwebproxy => TgWebProxy(context),
+            ProtocolType.vless => Vless(context),
+            ProtocolType.amneziawg => AmneziaWg(context),
+            ProtocolType.socks5 => Socks5(context),
             _ => Fallback(context, provider)
         };
+
+        // та же конфигурация одной строкой: vpn://<base64 профиля>
+        artifacts.Add(VpnLinkArtifact(provider.Definition.ShortName,
+            StripComments(provider.BuildClientProfile(context))));
+
+        return artifacts;
     }
 
     /// <summary>
@@ -36,7 +43,7 @@ public static class ShareLinks
     public static IReadOnlyList<(AwgPeer Peer, IReadOnlyList<ShareArtifact> Artifacts)> BuildPeers(
         VpnProject project, PublishedService service)
     {
-        if (!service.ProtocolKey.Equals("amneziawg", StringComparison.OrdinalIgnoreCase))
+        if (service.ProtocolKey != ProtocolType.amneziawg)
             return Array.Empty<(AwgPeer, IReadOnlyList<ShareArtifact>)>();
 
         var provider = ProtocolRegistry.Get(service.ProtocolKey);
@@ -68,10 +75,23 @@ public static class ShareLinks
         {
             new($"AmneziaWG · {peer.Name}", ShareArtifactKind.Config, conf,
                 $"Профиль устройства «{peer.Name}». Импорт в AmneziaWG файлом или по QR."),
+            VpnLinkArtifact($"AmneziaWG · {peer.Name}", conf),
             new($"AmneziaWG · {peer.Name}: реквизиты", ShareArtifactKind.Note, details,
                 "Параметры для ручного ввода.")
         };
     }
+
+    /// <summary>
+    /// Артефакт со ссылкой <c>vpn://&lt;base64&gt;</c>: тот же профиль одной строкой.
+    /// Нужен, чтобы отдать конфигурацию текстом — в мессенджер, в буфер обмена или QR-кодом.
+    /// </summary>
+    private static ShareArtifact VpnLinkArtifact(string title, string profile) => new(
+        $"{title}: ссылка vpn://",
+        ShareArtifactKind.Link,
+        Core.Profiles.VpnLink.FromProfile(profile),
+        "Та же конфигурация, закодированная в base64: одна строка вместо файла. " +
+        "Внутри — обычный текстовый профиль (раскодировать: base64 -d), поэтому ссылка " +
+        "годится и для QR, и для пересылки в мессенджере.");
 
     public static IReadOnlyList<ShareArtifact> BuildAll(VpnProject project) =>
         project.Services
@@ -109,6 +129,7 @@ public static class ShareLinks
             new($"{name} · сторона A", ShareArtifactKind.Config, entry,
                 "Узел A — клиент туннеля. Развёртывание ставит этот же конфиг само; файл нужен " +
                 "для ручного подъёма стороны A или сверки с сервером."),
+            VpnLinkArtifact($"{name} · сторона A", entry),
             new($"{name} · сторона B", ShareArtifactKind.Config, exit,
                 "Узел B — сервер туннеля: слушает порт и ждёт узел A."),
             new($"{name}: реквизиты", ShareArtifactKind.Note, details,
@@ -149,8 +170,40 @@ public static class ShareLinks
         };
     }
 
-    private static List<ShareArtifact> AmneziaWg(ProtocolContext context)
+    /// <summary>
+    /// Telegram Web Proxy подключается по домену (на него выпускается сертификат),
+    /// поэтому в ссылках стоит домен, а не IP узла A.
+    /// </summary>
+    private static List<ShareArtifact> TgWebProxy(ProtocolContext context)
     {
+        var host = DoubleHop.Core.Protocols.Providers.TgWebProxyProvider.ClientHost(context);
+        var secret = DoubleHop.Core.Protocols.Providers.TgWebProxyProvider.SecretArg(context);
+        var domain = context.S("domain").Trim();
+
+        var tg = $"tg://proxy?server={host}&port={context.PublicPort}&secret={secret}";
+        var web = $"https://t.me/proxy?server={host}&port={context.PublicPort}&secret={secret}";
+
+        var details = $"""
+            Домен:    {(domain.Length > 0 ? domain : "не задан")}
+            Адрес A:  {context.Entry.PublicAddress}
+            Порт:     {context.PublicPort} (плюс :80 для ACME)
+            Секрет:   {secret}
+            Внутри:   {context.Exit.Name}:{context.TargetPort}
+            """;
+
+        return new List<ShareArtifact>
+        {
+            new("Web Proxy (tg://)", ShareArtifactKind.Link, tg,
+                "Открывается в Telegram. Подключение идёт к домену, поэтому A-запись домена " +
+                "должна указывать на узел A."),
+            new("Web Proxy (t.me)", ShareArtifactKind.Link, web,
+                "Веб-ссылка на тот же прокси — удобно пересылать."),
+            new("Web Proxy: реквизиты", ShareArtifactKind.Note, details,
+                "Для ручного ввода в Telegram Desktop: домен, порт и секрет.")
+        };
+    }
+
+    private static List<ShareArtifact> AmneziaWg(ProtocolContext context)    {
         var conf = StripComments(context.ProviderBuildClientProfile());
 
         var details = $"""

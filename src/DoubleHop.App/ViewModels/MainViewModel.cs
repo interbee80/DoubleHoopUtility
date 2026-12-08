@@ -39,7 +39,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         AddProtocolCommand = new RelayCommand(p =>
         {
-            if (p is string key) AddService(key);
+            if (p is ProtocolType key) AddService(key);
         });
 
         SelectPeerCommand = new RelayCommand(p =>
@@ -259,17 +259,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         project.Services.Clear();
 
-        var mtproto = ProtocolRegistry.CreateService("mtproto", entry.Id, exit.Id);
+        var mtproto = ProtocolRegistry.CreateService(ProtocolType.mtproto, entry.Id, exit.Id);
         mtproto.PublicPort = 443;
         mtproto.TargetPort = 443;
         project.Services.Add(mtproto);
 
-        var socks = ProtocolRegistry.CreateService("socks5", entry.Id, exit.Id);
+        var socks = ProtocolRegistry.CreateService(ProtocolType.socks5, entry.Id, exit.Id);
         socks.PublicPort = 1080;
         socks.TargetPort = 1080;
         project.Services.Add(socks);
 
-        var awg = ProtocolRegistry.CreateService("amneziawg", entry.Id, exit.Id);
+        var awg = ProtocolRegistry.CreateService(ProtocolType.amneziawg, entry.Id, exit.Id);
         awg.PublicPort = 51820;
         awg.TargetPort = 51820;
         project.Services.Add(awg);
@@ -286,7 +286,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     // ---------- сервисы ----------
 
-    public ServiceViewModel AddService(string protocolKey)
+    public ServiceViewModel AddService(ProtocolType protocolKey)
     {
         var entry = Project.Entry!;
         var exit = Project.Exit!;
@@ -428,7 +428,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         // Туннельный протокол нельзя копировать «как есть»: два одинаковых контейнера и
         // интерфейса на одном узле — это один хоп, а не два. Копии даём своё имя,
         // свой интерфейс, свою подсеть и свой порт.
-        if (copy.ProtocolKey == "amneziawg")
+        if (copy.ProtocolKey == ProtocolType.amneziawg)
             MakeTunnelCopyDistinct(copy, source.Model.ProtocolKey);
 
         Project.Services.Add(copy);
@@ -460,7 +460,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     /// Делает копию туннельного протокола самостоятельным хопом: уникальные контейнер,
     /// имя интерфейса, подсеть туннеля и порт назначения на узле B.
     /// </summary>
-    private void MakeTunnelCopyDistinct(PublishedService copy, string protocolKey)
+    private void MakeTunnelCopyDistinct(PublishedService copy, ProtocolType protocolKey)
     {
         var others = Project.Services
             .Where(s => !ReferenceEquals(s, copy) && s.ProtocolKey == protocolKey)
@@ -906,23 +906,37 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         AddLog(LogLevel.Info, "SSH-ключ", $"публичный ключ: {publicKey[..Math.Min(48, publicKey.Length)]}...");
+        AddLog(LogLevel.Info, $"SSH-ключ {node.Name}",
+            $"ставим ключ: {SshTransportFactory.Describe(node.Model)}");
+
+        StatusText = $"установка ключа на {node.Name}...";
         var result = await SshSession.InstallPublicKeyAsync(node.Model, publicKey);
 
-        if (result.Success)
+        // по ходу подключения мог запинниться host key — показываем его в свойствах узла
+        node.Reload();
+
+        if (result.Success && result.Combined.Contains("KEY_INSTALLED", StringComparison.Ordinal))
         {
             node.PrivateKeyPath = keyPath!;
             node.AuthByKey = true;
             node.Reload();
+            Save();
+
             AddLog(LogLevel.Success, "SSH-ключ",
                 $"ключ установлен на {node.Name}. Аутентификация переключена на ключ ({keyPath}).");
-        }
-        else
-        {
-            AddLog(LogLevel.Error, "SSH-ключ", result.Combined);
+            StatusText = $"ключ установлен на {node.Name}";
 
-            if (SshErrorHints.Explain(result.Combined) is { } keyHint)
-                AddLog(LogLevel.Warning, "SSH-ключ: подсказка", keyHint);
+            return;
         }
+
+        AddLog(LogLevel.Error, "SSH-ключ", result.Success
+            ? "команда прошла, но подтверждения установки нет: " + result.Combined
+            : result.Combined);
+
+        if (SshErrorHints.Explain(result.Combined) is { } keyHint)
+            AddLog(LogLevel.Warning, "SSH-ключ: подсказка", keyHint);
+
+        StatusText = $"ключ на {node.Name} установить не удалось";
     }
 
     public async Task RunOnNodeAsync(NodeViewModel node, string command, TimeSpan? timeout = null)

@@ -54,20 +54,11 @@ public static class HaproxyConfigBuilder
 
         foreach (var (service, context) in services)
         {
-            var id = $"{context.Definition.Key}_{service.PublicPort}";
-            sb.AppendLine();
-            sb.AppendLine($"# ---- {context.Definition.DisplayName} ----");
-            sb.AppendLine($"# клиент: {entry.PublicAddress}:{service.PublicPort}  ->  {context.Exit.Name} {context.ExitHost}:{service.TargetPort}");
-            sb.AppendLine($"frontend fe_{id}");
-            sb.AppendLine($"    mode tcp");
-            sb.AppendLine($"    bind *:{service.PublicPort}");
-            sb.AppendLine($"    option tcplog");
-            sb.AppendLine($"    default_backend be_{id}");
-            sb.AppendLine();
-            sb.AppendLine($"backend be_{id}");
-            sb.AppendLine($"    mode tcp");
-            sb.AppendLine($"    option tcpka");
-            sb.AppendLine($"    server s_{id} {context.ExitHost}:{service.TargetPort} check inter 5s fastinter 2s downinter 5s fall 3 rise 2");
+            AppendForward(sb, context, entry, service.PublicPort, service.TargetPort, "");
+
+            // дополнительные порты протокола (например :80 для ACME у web-proxy)
+            foreach (var forward in ExtraForwards(context))
+                AppendForward(sb, context, entry, forward.PublicPort, forward.TargetPort, " · доп. порт");
         }
 
         sb.AppendLine();
@@ -81,5 +72,43 @@ public static class HaproxyConfigBuilder
         sb.AppendLine();
 
         return sb.ToString();
+    }
+
+    /// <summary>Дополнительные пробросы портов, которые объявил сам протокол.</summary>
+    public static IReadOnlyList<PortForward> ExtraForwards(ProtocolContext context) =>
+        ProtocolRegistry.TryGet(context.Service.ProtocolKey)?.ExtraPortForwards(context)
+        ?? (IReadOnlyList<PortForward>)Array.Empty<PortForward>();
+
+    /// <summary>То же, но без падения на неполном проекте (используется проверкой схемы).</summary>
+    public static IReadOnlyList<PortForward> ExtraForwards(VpnProject project, PublishedService service)
+    {
+        try
+        {
+            return ExtraForwards(ProtocolRegistry.CreateContext(project, service));
+        }
+        catch (InvalidOperationException)
+        {
+            return Array.Empty<PortForward>();
+        }
+    }
+
+    private static void AppendForward(System.Text.StringBuilder sb, ProtocolContext context, VpsNode entry,
+        int publicPort, int targetPort, string note)
+    {
+        var id = $"{context.Definition.Key}_{publicPort}";
+
+        sb.AppendLine();
+        sb.AppendLine($"# ---- {context.Definition.DisplayName}{note} ----");
+        sb.AppendLine($"# клиент: {entry.PublicAddress}:{publicPort}  ->  {context.Exit.Name} {context.ExitHost}:{targetPort}");
+        sb.AppendLine($"frontend fe_{id}");
+        sb.AppendLine($"    mode tcp");
+        sb.AppendLine($"    bind *:{publicPort}");
+        sb.AppendLine($"    option tcplog");
+        sb.AppendLine($"    default_backend be_{id}");
+        sb.AppendLine();
+        sb.AppendLine($"backend be_{id}");
+        sb.AppendLine($"    mode tcp");
+        sb.AppendLine($"    option tcpka");
+        sb.AppendLine($"    server s_{id} {context.ExitHost}:{targetPort} check inter 5s fastinter 2s downinter 5s fall 3 rise 2");
     }
 }

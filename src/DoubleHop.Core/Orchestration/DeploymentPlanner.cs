@@ -75,7 +75,7 @@ public static class DeploymentPlanner
         {
             var provider = ProtocolRegistry.TryGet(service.ProtocolKey);
             plan.Warnings.Add(
-                $"Сервис {provider?.Definition.ShortName ?? service.ProtocolKey} привязан к узлу " +
+                $"Сервис {provider?.Definition.ShortName ?? service.ProtocolKey.ToString()} привязан к узлу " +
                 $"{project.FindNode(service.EntryNodeId)?.Name ?? "?"}, а вход — {entry.Name}: он не попадёт в конфиг.");
         }
 
@@ -101,7 +101,7 @@ public static class DeploymentPlanner
             }
 
             // Клиентский AmneziaWG поднимается на A и уводит трафик в туннель
-            foreach (var service in dockerServices.Where(s => s.ProtocolKey == "amneziawg"))
+            foreach (var service in dockerServices.Where(s => s.ProtocolKey == ProtocolType.amneziawg))
             {
                 var provider = ProtocolRegistry.Get(service.ProtocolKey);
                 var context = ProtocolRegistry.CreateContext(project, service);
@@ -119,10 +119,10 @@ public static class DeploymentPlanner
                         : $"конфиги в {ComposeBuilder.Directory}"));
             }
 
-            if (tcp.Count > 0 || udp.Count > 0 || dockerServices.Any(s => s.ProtocolKey == "amneziawg"))
+            if (tcp.Count > 0 || udp.Count > 0 || dockerServices.Any(s => s.ProtocolKey == ProtocolType.amneziawg))
             {
                 var parts = new List<string>(project.Tunnels.Where(t => t.Enabled).Select(t => $"туннель «{t.Name}»"));
-                if (dockerServices.Any(s => s.ProtocolKey == "amneziawg")) parts.Add("AmneziaWG");
+                if (dockerServices.Any(s => s.ProtocolKey == ProtocolType.amneziawg)) parts.Add("AmneziaWG");
                 if (tcp.Count > 0) parts.Add($"HAProxy ({tcp.Count} TCP)");
                 if (udp.Count > 0) parts.Add($"nftables-хоп ({udp.Count} UDP)");
 
@@ -163,7 +163,7 @@ public static class DeploymentPlanner
             }
 
             // Модуль ядра нужен для интерфейса туннеля и клиентского AWG
-            foreach (var service in dockerServices.Where(s => s.ProtocolKey != "amneziawg"))
+            foreach (var service in dockerServices.Where(s => s.ProtocolKey != ProtocolType.amneziawg))
             {
                 var provider = ProtocolRegistry.Get(service.ProtocolKey);
                 var context = ProtocolRegistry.CreateContext(project, service);
@@ -184,7 +184,7 @@ public static class DeploymentPlanner
             if (dockerServices.Count > 0 || project.Tunnel.Enabled)
             {
                 var names = new List<string> { "туннель" };
-                names.AddRange(dockerServices.Where(s => s.ProtocolKey != "amneziawg").Select(s => s.ProtocolKey));
+                names.AddRange(dockerServices.Where(s => s.ProtocolKey != ProtocolType.amneziawg).Select(s => s.ProtocolKey.ToString()));
 
                 plan.Steps.Add(new DeploymentStep(
                     $"Узел B: docker compose ({string.Join(", ", names)})",
@@ -338,7 +338,7 @@ public static class DeploymentPlanner
         // у каждого туннеля свой сервис: tunnel-dhtun, tunnel-dhtun2…
         foreach (var tunnel in project.Tunnels.Where(t => t.Enabled))
             recreate.Add($"tunnel-{TunnelBuilder.InterfaceOf(tunnel)}");
-        if (project.Services.Any(s => s.Enabled && s.ProtocolKey == "amneziawg")) recreate.Add("amneziawg");
+        if (project.Services.Any(s => s.Enabled && s.ProtocolKey == ProtocolType.amneziawg)) recreate.Add("amneziawg");
         // конфиг haproxy подключается bind-mount'ом: compose не замечает его изменения
         if (tcp.Count > 0) recreate.Add("haproxy");
 
@@ -412,7 +412,7 @@ public static class DeploymentPlanner
         // На узле B живут только протоколы выхода: клиентский AmneziaWG поднимается на A,
         // и проверять его контейнер здесь нельзя.
         var services = ComposeBuilder.DockerServices(project)
-            .Where(s => s.ProtocolKey != "amneziawg")
+            .Where(s => s.ProtocolKey != ProtocolType.amneziawg)
             .ToList();
 
         var containers = services.Select(ComposeBuilder.ContainerName).ToList();
@@ -487,6 +487,15 @@ public static class DeploymentPlanner
 
             sb.AppendLine($"ufw allow {service.PublicPort}/{proto} " +
                           $"comment 'doublehop {service.ProtocolKey}' >/dev/null 2>&1 || true");
+
+            // дополнительные порты протокола (например :80 для ACME у web-proxy)
+            var context = ProtocolRegistry.CreateContext(project, service);
+
+            foreach (var forward in HaproxyConfigBuilder.ExtraForwards(context))
+            {
+                sb.AppendLine($"ufw allow {forward.PublicPort}/{proto} " +
+                              $"comment 'doublehop {service.ProtocolKey} extra' >/dev/null 2>&1 || true");
+            }
         }
 
         sb.AppendLine("ufw allow 22/tcp comment 'doublehop ssh' >/dev/null 2>&1 || true");
@@ -524,7 +533,7 @@ public static class DeploymentPlanner
         var natRules = new System.Text.StringBuilder();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var service in project.Services.Where(s => s.Enabled && s.ProtocolKey == "amneziawg"))
+        foreach (var service in project.Services.Where(s => s.Enabled && s.ProtocolKey == ProtocolType.amneziawg))
         {
             var context = ProtocolRegistry.CreateContext(project, service);
             var subnets = AmneziaWgProvider.TunnelSubnets(context);
@@ -550,7 +559,7 @@ public static class DeploymentPlanner
         }
 
         var interfaces = project.Services
-            .Where(s => s.Enabled && s.ProtocolKey == "amneziawg")
+            .Where(s => s.Enabled && s.ProtocolKey == ProtocolType.amneziawg)
             .Select(s => AmneziaWgProvider.InterfaceName(ProtocolRegistry.CreateContext(project, s)))
             .ToList();
 
@@ -578,7 +587,7 @@ public static class DeploymentPlanner
 
         // Сервисы на B принимаются только из туннеля — наружу они не смотрят
         foreach (var service in project.Services
-                     .Where(s => s.Enabled && s.ProtocolKey != "amneziawg" && s.ExitNodeId == exit.Id))
+                     .Where(s => s.Enabled && s.ProtocolKey != ProtocolType.amneziawg && s.ExitNodeId == exit.Id))
         {
             var provider = ProtocolRegistry.TryGet(service.ProtocolKey);
             var proto = provider?.Definition.Transport == ProtocolTransport.Udp ? "udp" : "tcp";
@@ -586,6 +595,16 @@ public static class DeploymentPlanner
             rules.AppendLine(
                 $"ufw allow in on {TunnelInterfaceFor(project, service)} to any port {service.TargetPort} proto {proto} " +
                 $"comment 'doublehop {service.ProtocolKey} via tunnel' >/dev/null 2>&1 || true");
+
+            // дополнительные порты внутри туннеля (например :80 для ACME у web-proxy)
+            var context = ProtocolRegistry.CreateContext(project, service);
+
+            foreach (var forward in HaproxyConfigBuilder.ExtraForwards(context))
+            {
+                rules.AppendLine(
+                    $"ufw allow in on {TunnelInterfaceFor(project, service)} to any port {forward.TargetPort} proto {proto} " +
+                    $"comment 'doublehop {service.ProtocolKey} extra via tunnel' >/dev/null 2>&1 || true");
+            }
         }
 
         return $"""
