@@ -65,14 +65,17 @@ public static class ProjectValidator
     /// <summary>Публичные порты на узле A должны быть уникальными: иначе DNAT/HAProxy спорят.</summary>
     private static void CheckEntryPorts(List<PublishedService> services, List<ValidationIssue> issues)
     {
-        foreach (var group in services.GroupBy(s => s.PublicPort).Where(g => g.Count() > 1))
+        // UDP и TCP с одинаковым номером не конфликтуют — сравниваем пару порт+транспорт
+        foreach (var group in services
+                     .GroupBy(s => (Port: s.PublicPort, Transport: TransportOf(s)))
+                     .Where(g => g.Count() > 1))
         {
             var names = string.Join(", ", group.Select(Describe));
 
             foreach (var service in group)
             {
                 issues.Add(new ValidationIssue(IssueSeverity.Error, "Порт на узле A занят дважды",
-                    $"порт {group.Key} используют: {names}", service.Id));
+                    $"порт {group.Key.Port}/{group.Key.Transport} используют: {names}", service.Id));
             }
         }
     }
@@ -80,14 +83,16 @@ public static class ProjectValidator
     /// <summary>Порты сервисов на узле B тоже должны различаться (один и тот же UDP/TCP порт).</summary>
     private static void CheckExitPorts(List<PublishedService> services, List<ValidationIssue> issues)
     {
-        foreach (var group in services.Where(s => s.Enabled).GroupBy(s => s.TargetPort).Where(g => g.Count() > 1))
+        foreach (var group in services.Where(s => s.Enabled)
+                     .GroupBy(s => (s.TargetPort, Transport: TransportOf(s)))
+                     .Where(g => g.Count() > 1))
         {
             var names = string.Join(", ", group.Select(Describe));
 
             foreach (var service in group)
             {
                 issues.Add(new ValidationIssue(IssueSeverity.Error, "Порт на узле B занят дважды",
-                    $"порт {group.Key} используют: {names}", service.Id));
+                    $"порт {group.Key.Item1}/{group.Key.Transport} используют: {names}", service.Id));
             }
         }
     }
@@ -153,6 +158,10 @@ public static class ProjectValidator
         }
     }
 
+    private static string TransportOf(PublishedService service) =>
+        ProtocolRegistry.TryGet(service.ProtocolKey)?.Definition.Transport == ProtocolTransport.Udp
+            ? "udp"
+            : "tcp";
     private static string Describe(PublishedService service) =>
         string.IsNullOrWhiteSpace(service.Label)
             ? service.ProtocolKey

@@ -12,7 +12,8 @@ public static class ProtocolRegistry
     {
         new AmneziaWgProvider(),
         new MtProtoProvider(),
-        new Socks5Provider()
+        new Socks5Provider(),
+        new VlessRealityProvider()
     };
 
     public static IReadOnlyList<IProtocolProvider> Providers => Registered;

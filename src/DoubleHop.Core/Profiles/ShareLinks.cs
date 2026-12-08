@@ -21,6 +21,7 @@ public static class ShareLinks
         return service.ProtocolKey.ToLowerInvariant() switch
         {
             "mtproto" => MtProto(context),
+            "vless" => Vless(context),
             "amneziawg" => AmneziaWg(context),
             "socks5" => Socks5(context),
             _ => Fallback(context, provider)
@@ -122,6 +123,36 @@ public static class ShareLinks
         };
     }
 
+    /// <summary>Ссылка VLESS Reality: подходит для импорта в Xray/v2rayNG/Nekobox и QR.</summary>
+    private static List<ShareArtifact> Vless(ProtocolContext context)
+    {
+        var profile = context.ProviderBuildClientProfile();
+        var url = profile
+            .Replace("\r\n", "\n")
+            .Split('\n')
+            .Select(l => l.Trim())
+            .FirstOrDefault(l => l.StartsWith("vless://", StringComparison.OrdinalIgnoreCase)) ?? "";
+
+        var details = $"""
+            Протокол: VLESS + Reality (Xray)
+            Адрес:    {context.EntryHost}
+            Порт:     {context.PublicPort}
+            UUID:     {context.S("uuid")}
+            SNI:      {context.S("server_names")}
+            Public key: {context.S("public_key")}
+            Short id: {context.S("short_id")}
+            Flow:     {(string.IsNullOrWhiteSpace(context.S("flow")) ? "нет" : context.S("flow"))}
+            Fingerprint: {context.S("fingerprint")}
+            """;
+
+        return new List<ShareArtifact>
+        {
+            new("VLESS Reality", ShareArtifactKind.Link, url,
+                "Ссылка vless:// для импорта в v2rayNG, Nekobox, Xray. Сканируется как QR."),
+            new("VLESS Reality: реквизиты", ShareArtifactKind.Note, details,
+                "Параметры для ручного ввода в клиент.")
+        };
+    }
     private static List<ShareArtifact> Socks5(ProtocolContext context)
     {
         var url = $"socks5://{context.S("user")}:{context.S("password")}@{context.EntryHost}:{context.PublicPort}";

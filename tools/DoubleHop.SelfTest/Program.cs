@@ -42,6 +42,8 @@ internal static class Program
         PeerAddressNormalization();
         ClientTrafficRouting();
         TunnelAllowedIps();
+        VlessReality();
+        ExitFirewallInterface();
 
         Console.WriteLine(_failed == 0 ? "\nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ" : $"\nПРОВАЛЕНО ПРОВЕРОК: {_failed}");
         return _failed == 0 ? 0 : 1;
@@ -98,6 +100,99 @@ internal static class Program
     /// В WireGuard AllowedIPs работает и как таблица маршрутизации: если на стороне A
     /// указать только адрес B, интерфейс молча дропает весь трафик в интернет.
     /// </summary>
+    /// <summary>VLESS + Reality: конфиг Xray, compose и клиентская ссылка.</summary>
+    private static void VlessReality()
+    {
+        var project = VpnProject.CreateDefault();
+        var vless = ProtocolRegistry.CreateService("vless", project.Entry!.Id, project.Exit!.Id);
+        project.Services.Add(vless);
+
+        var provider = ProtocolRegistry.Get("vless");
+        provider.EnsureSecrets(vless);
+
+        Check("VLESS: UUID сгенерирован", Guid.TryParse(vless.Setting("uuid"), out _), vless.Setting("uuid"));
+        Check("VLESS: short id 8 hex", vless.Setting("short_id").Length == 8, vless.Setting("short_id"));
+        Check("VLESS: пара ключей Reality",
+            vless.Setting("private_key").Length > 0 && vless.Setting("public_key").Length > 0 &&
+            vless.Setting("private_key") != vless.Setting("public_key"),
+            $"{vless.Setting("private_key").Length}/{vless.Setting("public_key").Length}");
+
+        // публичный ключ выводится из приватного тем же способом, что и xray x25519
+        Check("VLESS: публичный ключ соответствует приватному",
+            DoubleHop.Core.Protocols.Providers.VlessRealityProvider.PublicKeyOf(vless.Setting("private_key")) ==
+            vless.Setting("public_key"), "");
+
+        var context = ProtocolRegistry.CreateContext(project, vless);
+        var config = DoubleHop.Core.Protocols.Providers.VlessRealityProvider.BuildConfig(context);
+
+        Check("VLESS: конфиг — валидный JSON",
+            IsJson(config), config[..Math.Min(config.Length, 200)]);
+        Check("VLESS: есть inbound vless reality",
+            config.Contains("\"protocol\": \"vless\"") && config.Contains("\"security\": \"reality\""), "");
+        Check("VLESS: клиент, dest и SNI попали в конфиг",
+            config.Contains(vless.Setting("uuid")) &&
+            config.Contains(vless.Setting("dest")) &&
+            config.Contains(vless.Setting("server_names")), "");
+        Check("VLESS: приватный ключ в конфиге, публичного нет",
+            config.Contains(vless.Setting("private_key")) && !config.Contains(vless.Setting("public_key")), "");
+
+        var profile = provider.BuildClientProfile(context);
+        Check("VLESS: ссылка vless:// с Reality-параметрами",
+            profile.Contains("vless://") && profile.Contains("security=reality") &&
+            profile.Contains("pbk=") && profile.Contains("sid="), profile);
+
+        var compose = provider.BuildComposeService(context) ?? "";
+        Check("VLESS: контейнер в host-сети с конфигом",
+            compose.Contains("network_mode: host") && compose.Contains("./vless:/etc/xray:ro"), compose);
+
+        var artifacts = DoubleHop.Core.Profiles.ShareLinks.Build(project, vless);
+        Check("VLESS: ссылка попадает в артефакты с QR",
+            artifacts.Any(a => a.Kind == DoubleHop.Core.Profiles.ShareArtifactKind.Link && a.HasQr), "");
+
+        var plan = DoubleHop.Core.Orchestration.DeploymentPlanner.Build(project);
+        Check("VLESS: подготовка конфига есть в плане узла B",
+            plan.Steps.Any(s => s.Title.Contains("VLESS") && s.Title.Contains("подготовка")),
+            string.Join(" | ", plan.Steps.Select(s => s.Title)));
+    }
+
+    /// <summary>
+    /// Правило ufw на узле B должно открывать порт сервиса на интерфейсе туннеля,
+    /// а не на интерфейсе клиентского VPN (иначе HAProxy упирается в таймаут).
+    /// </summary>
+    private static void ExitFirewallInterface()
+    {
+        var project = VpnProject.CreateDefault();
+        project.Entry!.PublicAddress = "203.0.113.10";
+        project.Exit!.PublicAddress = "198.51.100.20";
+
+        var vless = ProtocolRegistry.CreateService("vless", project.Entry!.Id, project.Exit!.Id);
+        project.Services.Add(vless);
+        ProtocolRegistry.Get("vless").EnsureSecrets(vless);
+
+        var tunnel = project.Tunnels[0];
+        tunnel.Interface = "dhtun";
+        project.EnsureTunnels();
+
+        var plan = DoubleHop.Core.Orchestration.DeploymentPlanner.Build(project);
+        var fw = plan.Steps.First(s => s.Title.StartsWith("Узел B") && s.Title.Contains("фаервол")).Script;
+
+        Check("Фаервол B: порт сервиса открыт на интерфейсе туннеля",
+            fw.Contains($"ufw allow in on dhtun to any port {vless.TargetPort}"), "");
+        Check("Фаервол B: порт туннеля открыт только узлу A",
+            fw.Contains($"ufw allow from {project.Entry!.PublicAddress} to any port {tunnel.ListenPort} proto udp"), "");
+    }
+    private static bool IsJson(string text)
+    {
+        try
+        {
+            System.Text.Json.JsonDocument.Parse(text);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
     private static void TunnelAllowedIps()
     {
         var project = VpnProject.CreateDefault();

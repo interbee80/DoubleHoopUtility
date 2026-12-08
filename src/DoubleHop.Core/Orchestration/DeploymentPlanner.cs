@@ -68,13 +68,6 @@ public static class DeploymentPlanner
         if (tcp.Count == 0 && udp.Count == 0)
             plan.Warnings.Add("Нет включённых сервисов — разворачивать нечего.");
 
-        var usedPorts = project.ServicesOfEntry(entry.Id).Where(s => s.Enabled)
-            .GroupBy(s => s.PublicPort).Where(g => g.Count() > 1)
-            .Select(g => g.Key)
-            .ToList();
-
-        if (usedPorts.Count > 0)
-            plan.Warnings.Add($"Публичные порты заняты более одного раза: {string.Join(", ", usedPorts)}");
 
         // Защита от «осиротевших» сервисов: узел A пропускает только свои сервисы,
         // и такой сервис молча выпадет из конфига HAProxy.
@@ -121,7 +114,9 @@ public static class DeploymentPlanner
                     entry.Name,
                     entry.Id,
                     prep,
-                    Notes: $"модуль ядра и конфиги в {ComposeBuilder.AmneziaWgDirectory}"));
+                    Notes: provider is AmneziaWgProvider
+                        ? $"модуль ядра и конфиги в {ComposeBuilder.AmneziaWgDirectory}"
+                        : $"конфиги в {ComposeBuilder.Directory}"));
             }
 
             if (tcp.Count > 0 || udp.Count > 0 || dockerServices.Any(s => s.ProtocolKey == "amneziawg"))
@@ -181,7 +176,9 @@ public static class DeploymentPlanner
                     exit.Name,
                     exit.Id,
                     prep,
-                    Notes: $"модуль ядра и конфиги в {ComposeBuilder.AmneziaWgDirectory}"));
+                    Notes: provider is AmneziaWgProvider
+                        ? $"модуль ядра и конфиги в {ComposeBuilder.AmneziaWgDirectory}"
+                        : $"конфиги в {ComposeBuilder.Directory}"));
             }
 
             if (dockerServices.Count > 0 || project.Tunnel.Enabled)
@@ -507,6 +504,14 @@ public static class DeploymentPlanner
         sb.AppendLine("echo 'OK: узел A готов, трафик протоколов уходит в туннель'");
         return sb.ToString();
     }
+    /// <summary>
+    /// Интерфейс, на котором сервис принимает трафик от узла A: это интерфейс туннеля,
+    /// через который идёт протокол (не интерфейс клиентского VPN).
+    /// </summary>
+    private static string TunnelInterfaceFor(VpnProject project, PublishedService service) =>
+        TunnelBuilder.TunnelsOf(project, service).FirstOrDefault() is { } tunnel
+            ? TunnelBuilder.InterfaceOf(tunnel)
+            : TunnelBuilder.DefaultInterface;
     private static string BuildExitFirewallScript(VpnProject project, VpsNode exit)
     {
         var entryIp = project.Entry?.PublicAddress ?? "";
@@ -579,7 +584,7 @@ public static class DeploymentPlanner
             var proto = provider?.Definition.Transport == ProtocolTransport.Udp ? "udp" : "tcp";
 
             rules.AppendLine(
-                $"ufw allow in on {AmneziaWgProvider.InterfaceName(ProtocolRegistry.CreateContext(project, service))} to any port {service.TargetPort} proto {proto} " +
+                $"ufw allow in on {TunnelInterfaceFor(project, service)} to any port {service.TargetPort} proto {proto} " +
                 $"comment 'doublehop {service.ProtocolKey} via tunnel' >/dev/null 2>&1 || true");
         }
 
