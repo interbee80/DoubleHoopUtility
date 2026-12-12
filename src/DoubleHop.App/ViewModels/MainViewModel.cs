@@ -216,10 +216,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         foreach (var service in Project.Services)
         {
-            var vm = new ServiceViewModel(service, () => Project);
-            vm.Changed += OnServiceChanged;
-            Services.Add(vm);
-            SchemeItems.Add(vm);
+            // Протокол может быть неизвестен (старый проект, новая версия каталога,
+            // битая настройка) — из-за одного такого сервиса окно падать не должно.
+            try
+            {
+                var vm = new ServiceViewModel(service, () => Project);
+                vm.Changed += OnServiceChanged;
+                Services.Add(vm);
+                SchemeItems.Add(vm);
+            }
+            catch (Exception ex)
+            {
+                AddLog(LogLevel.Error, "Протокол недоступен",
+                    $"{service.ProtocolKey}: сервис пропущен в списке схемы — {ex.Message}");
+            }
         }
 
         SelectedItem = SchemeItems.FirstOrDefault();

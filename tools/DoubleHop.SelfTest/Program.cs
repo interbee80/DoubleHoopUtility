@@ -734,8 +734,8 @@ internal static class Program
         node.Ssh.PrivateKeyPath = fakeKey;
         node.Ssh.Password = ProtectedString.FromPlain("secret");
 
-        Check("SSH: при входе по паролю выбирается plink, а не ключ",
-            SshTransportFactory.Create(node).Backend == SshBackend.Plink,
+        Check("SSH: при входе по паролю выбирается OpenSSH (пароль через askpass)",
+            SshTransportFactory.Create(node).Backend == SshBackend.OpenSsh,
             SshTransportFactory.Describe(node));
         Check("SSH: описание метода указывает на пароль",
             SshTransportFactory.Describe(node).Contains("пароль"), SshTransportFactory.Describe(node));
@@ -747,9 +747,47 @@ internal static class Program
 
         File.Delete(fakeKey);
         node.Ssh.PrivateKeyPath = "";
-        Check("SSH: без ключа, но с паролем — вход по паролю",
-            SshTransportFactory.Create(node).Backend == SshBackend.Plink &&
-            SshTransportFactory.Describe(node).Contains("пароль"), "");
+        Check("SSH: без ключа, но с паролем — вход по паролю через OpenSSH",
+            SshTransportFactory.Create(node).Backend == SshBackend.OpenSsh &&
+            SshTransportFactory.Describe(node).Contains("пароль"), SshTransportFactory.Describe(node));
+
+        AskPass();
+    }
+
+    /// <summary>
+    /// Пароль для ssh.exe передаётся через SSH_ASKPASS. Без этого вход по паролю зависел
+    /// от установленного PuTTY: без plink ssh получал «Permission denied» при верном пароле.
+    /// </summary>
+    private static void AskPass()
+    {
+        var node = VpnProject.CreateDefault().Entry!;
+        node.Ssh.AuthMethod = SshAuthMethod.Password;
+        node.Ssh.Password = ProtectedString.FromPlain("p@ss word\"1");
+
+        Check("AskPass: нужен при входе по паролю", AskPassScript.Needed(node));
+
+        using (var script = AskPassScript.For(node))
+        {
+            Check("AskPass: скрипт создан и печатает пароль",
+                script is not null && File.Exists(script.Environment["SSH_ASKPASS"]) &&
+                File.ReadAllText(script.Environment["SSH_ASKPASS"]).Contains("p@ss word\"1"),
+                script?.Environment["SSH_ASKPASS"] ?? "нет");
+
+            Check("AskPass: переменные окружения заданы",
+                script is not null &&
+                script.Environment["SSH_ASKPASS_REQUIRE"] == "force" &&
+                script.Environment.ContainsKey("DISPLAY"), "");
+
+            var path = script!.Environment["SSH_ASKPASS"];
+
+            script.Dispose();
+            Check("AskPass: после использования файл удалён", !File.Exists(path), path);
+        }
+
+        node.Ssh.AuthMethod = SshAuthMethod.PrivateKey;
+        Check("AskPass: при входе по ключу пароль не подставляется", !AskPassScript.Needed(node));
+        Check("AskPass: без пароля скрипт не создаётся",
+            AskPassScript.For(VpnProject.CreateDefault().Entry!) is null);
     }
     private static void DpapiRoundTrip()
     {
