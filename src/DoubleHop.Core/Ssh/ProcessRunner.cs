@@ -31,7 +31,8 @@ public static class ProcessRunner
         IEnumerable<string> arguments,
         string? stdin = null,
         TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         var effectiveTimeout = timeout ?? TimeSpan.FromSeconds(90);
         var stopwatch = Stopwatch.StartNew();
@@ -46,6 +47,12 @@ public static class ProcessRunner
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+
+        if (environment is not null)
+        {
+            foreach (var pair in environment)
+                info.Environment[pair.Key] = pair.Value;
+        }
 
         foreach (var argument in arguments)
             info.ArgumentList.Add(argument);

@@ -28,16 +28,24 @@ public static class SshTransportFactory
                 return KeyTransport(keyPath!);
 
             // ключ выбран, но файла нет — пробуем пароль, если он сохранён
-            return Prefer(new PlinkTransport(), new OpenSshTransport());
+            return PasswordTransport();
         }
 
         // вход по паролю (по умолчанию): ключ не навязываем
-        if (node.Ssh.HasPassword)
-            return Prefer(new PlinkTransport(), new OpenSshTransport());
+        if (node.Ssh.HasPassword || node.Ssh.AuthMethod == SshAuthMethod.Password)
+            return PasswordTransport();
 
         // пароля нет — единственный шанс это ключ
         return hasKey ? KeyTransport(keyPath!) : Prefer(new PlinkTransport(), new OpenSshTransport());
     }
+
+    /// <summary>
+    /// Вход по паролю: OpenSSH, который берёт пароль через SSH_ASKPASS
+    /// (см. <see cref="AskPassScript"/>). plink нужен только как резерв, если ssh.exe нет, —
+    /// раньше он был единственным способом, и без установленного PuTTY пароль не работал.
+    /// </summary>
+    private static ISshTransport PasswordTransport() =>
+        Prefer(new OpenSshTransport(), new PlinkTransport());
 
     private static ISshTransport KeyTransport(string keyPath) =>
         keyPath.EndsWith(".ppk", StringComparison.OrdinalIgnoreCase)
@@ -51,7 +59,7 @@ public static class SshTransportFactory
     public static string Describe(VpsNode node)
     {
         var transport = Create(node);
-        var tool = transport.Backend == SshBackend.Plink ? "plink" : "OpenSSH";
+        var tool = transport.Backend == SshBackend.Plink ? "plink" : "OpenSSH (askpass)";
         var keyPath = SshKeyResolver.Resolve(node, updateNode: false);
 
         if (node.Ssh.Backend is SshBackend.Plink or SshBackend.OpenSsh)
